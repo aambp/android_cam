@@ -39,11 +39,11 @@ class OverlayService : Service() {
     companion object {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"
-        private val NAVY = Color.parseColor("#E61B2A4A")
-        private val ACCENT = Color.parseColor("#E85D2A")
+        private val NAVY = Color.parseColor("#E615254A")
+        private val ACCENT = Color.parseColor("#2AA39C")
         private val RED = Color.parseColor("#E53935")
-        private val PILL = Color.parseColor("#F21B2A4A")
-        private val PILL_HOVER = Color.parseColor("#FFE85D2A")
+        private val PILL = Color.parseColor("#F215254A")
+        private val PILL_HOVER = Color.parseColor("#FF22407F")
     }
 
     private class PItem(val icon: Int, val label: String, val action: () -> Unit)

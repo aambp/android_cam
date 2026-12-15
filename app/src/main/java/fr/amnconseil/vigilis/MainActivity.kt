@@ -59,10 +59,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-val Navy = Color(0xFF1B2A4A)
-val NavyDark = Color(0xFF0F1A30)
-val CardC = Color(0xFF1E3157)
-val Accent = Color(0xFFE85D2A)
+val Navy = Color(0xFF15254A)
+val NavyDark = Color(0xFF0D1830)
+val CardC = Color(0xFF1B3166)
+val Accent = Color(0xFF2AA39C)
 val RecRed = Color(0xFFE53935)
 val Muted = Color(0xFF9FB0CC)
 
@@ -72,7 +72,7 @@ fun VigilisTheme(content: @Composable () -> Unit) = MaterialTheme(
         primary = Accent, onPrimary = Color.White, secondary = Accent,
         background = NavyDark, surface = NavyDark, onSurface = Color.White, onBackground = Color.White,
         surfaceVariant = CardC, onSurfaceVariant = Muted, secondaryContainer = Accent.copy(alpha = .25f),
-        onSecondaryContainer = Color.White, surfaceContainer = Navy, outline = Color(0xFF3A4E78)
+        onSecondaryContainer = Color.White, surfaceContainer = Navy, outline = Color(0xFF2A4A86)
     ), content = content
 )
 
@@ -301,8 +301,8 @@ fun StorageBar(free: Long) {
 fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-            .background(Brush.linearGradient(listOf(Accent, Color(0xFFB8401A)))), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Videocam, null, tint = Color.White)
+            .background(Brush.linearGradient(listOf(Color(0xFF22407F), Color(0xFF2AA39C)))), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Camera, null, tint = Color.White)
         }
         Spacer(Modifier.width(12.dp))
         Column {
