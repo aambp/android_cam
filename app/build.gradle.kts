@@ -5,15 +5,15 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "fr.amnconseil.vigilis"
-        minSdk = 26; targetSdk = 34
-        versionCode = vc; versionName = "1.0.$vc"
+        minSdk = 29; targetSdk = 34
+        versionCode = vc; versionName = "2.0.$vc"
         buildConfigField("String", "UPDATE_URL",
             "\"https://github.com/aambp/android_cam/releases/latest/download/version.json\"")
     }
     signingConfigs {
         create("release") {
             val ks = file(System.getenv("KEYSTORE_PATH") ?: "vigilis.keystore")
-            if (ks.exists()) {
+            if (ks.exists() && ks.length() > 0) {
                 storeFile = ks
                 storePassword = System.getenv("KEYSTORE_PASS") ?: ""
                 keyAlias = "vigilis"
@@ -28,7 +28,8 @@ android {
             signingConfig = if (rel.storeFile != null) rel else signingConfigs.getByName("debug")
         }
     }
-    buildFeatures { buildConfig = true }
+    buildFeatures { buildConfig = true; compose = true }
+    composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -39,5 +40,10 @@ dependencies {
     implementation("androidx.camera:camera-video:$cx")
     implementation("androidx.lifecycle:lifecycle-service:2.8.4")
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.9.0")
 }

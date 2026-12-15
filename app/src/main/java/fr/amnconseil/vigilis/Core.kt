@@ -1,0 +1,57 @@
+package fr.amnconseil.vigilis
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.VibrationEffect
+import android.os.Vibrator
+import kotlinx.coroutines.flow.MutableStateFlow
+
+class VigilisApp : Application() {
+    override fun onCreate() { super.onCreate(); Prefs.init(this) }
+}
+
+data class CamState(val recording: Boolean = false, val startedAt: Long = 0, val torch: Boolean = false)
+data class OverlayState(val active: Boolean = false, val screenRec: Boolean = false, val startedAt: Long = 0, val countdown: Int = 0)
+
+object AppState {
+    val cam = MutableStateFlow(CamState())
+    val overlay = MutableStateFlow(OverlayState())
+    val mediaChanged = MutableStateFlow(0)
+    fun notifyMedia() { mediaChanged.value = mediaChanged.value + 1 }
+}
+
+object Prefs {
+    private lateinit var sp: SharedPreferences
+    fun init(c: Context) { if (!::sp.isInitialized) sp = c.applicationContext.getSharedPreferences("vigilis", Context.MODE_PRIVATE) }
+    private fun b(k: String, d: Boolean) = sp.getBoolean(k, d)
+    private fun sb(k: String, v: Boolean) = sp.edit().putBoolean(k, v).apply()
+    private fun i(k: String, d: Int) = sp.getInt(k, d)
+    private fun si(k: String, v: Int) = sp.edit().putInt(k, v).apply()
+
+    var front: Boolean get() = b("front", false); set(v) = sb("front", v)
+    var camAudio: Boolean get() = b("camAudio", true); set(v) = sb("camAudio", v)
+    var camQuality: String get() = sp.getString("camQuality", "FHD") ?: "FHD"; set(v) = sp.edit().putString("camQuality", v).apply()
+    var screenScale: Int get() = i("screenScale", 100); set(v) = si("screenScale", v)
+    var screenFps: Int get() = i("screenFps", 30); set(v) = si("screenFps", v)
+    var screenMic: Boolean get() = b("screenMic", false); set(v) = sb("screenMic", v)
+    var countdown: Boolean get() = b("countdown", true); set(v) = sb("countdown", v)
+    var haptic: Boolean get() = b("haptic", true); set(v) = sb("haptic", v)
+    var preview: Boolean get() = b("preview", true); set(v) = sb("preview", v)
+}
+
+object Haptics {
+    fun tick(c: Context, heavy: Boolean = false) {
+        if (!Prefs.haptic) return
+        try {
+            @Suppress("DEPRECATION")
+            val v = c.getSystemService(Vibrator::class.java) ?: return
+            v.vibrate(VibrationEffect.createPredefined(if (heavy) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK))
+        } catch (_: Exception) {}
+    }
+}
+
+fun fmtDuration(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
+}
