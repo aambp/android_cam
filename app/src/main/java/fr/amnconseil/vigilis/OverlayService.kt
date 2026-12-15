@@ -45,6 +45,7 @@ class OverlayService : LifecycleService() {
     companion object {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"; const val ACTION_CAM = "cam"
+        const val ACTION_PROJECTION = "projection"; const val ACTION_PROJECTION_DENIED = "projection_denied"
         private val NAVY = Color.parseColor("#E615254A")
         private val TEAL = Color.parseColor("#2AA39C")
         private val RED = Color.parseColor("#E53935")
@@ -103,47 +104,87 @@ class OverlayService : LifecycleService() {
         }
     }
 
+    private var started = false
+    private var afterProjection: (() -> Unit)? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_STOP_REC -> { if (encoder != null) stopRec(); return START_NOT_STICKY }
             ACTION_CAM -> { if (!AppState.cam.value.recording) RecordingService.start(this); return START_NOT_STICKY }
+            ACTION_PROJECTION -> { if (started) attachProjection(intent); return START_NOT_STICKY }
+            ACTION_PROJECTION_DENIED -> { afterProjection = null; return START_NOT_STICKY }
         }
-        if (projection != null) return START_NOT_STICKY
-
-        val audioPerm = granted(Manifest.permission.RECORD_AUDIO)
-        micAllowed = Prefs.screenMic && audioPerm
-        internalAllowed = Prefs.internalAudio && audioPerm
-        camAllowed = Prefs.camOverlay && granted(Manifest.permission.CAMERA)
-        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-            (if (micAllowed || internalAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
-            (if (camAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
-        try { ServiceCompat.startForeground(this, 2, notification(), type) }
-        catch (e: Exception) { stopSelf(); return START_NOT_STICKY }
-
-        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
-            else @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
-        if (data == null) { stopSelf(); return START_NOT_STICKY }
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        projection = try { mpm.getMediaProjection(intent!!.getIntExtra(EXTRA_CODE, 0), data) } catch (e: Exception) { null }
-        if (projection == null) { stopSelf(); return START_NOT_STICKY }
-        projection!!.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { main.post { stopSelf() } }
-        }, main)
-
+        if (started) return START_NOT_STICKY
+        if (!android.provider.Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
+        if (!startFg(false)) { stopSelf(); return START_NOT_STICKY }
+        started = true
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         readMetrics()
-        reader = newReader()
-        display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
-        idleSurface()
         showBubble()
+        if (Prefs.edgeHandle && Prefs.parkOnStart) park(silent = true)
         AppState.overlay.value = OverlayState(active = true)
         ContextCompat.registerReceiver(this, powerReceiver,
             IntentFilter().apply { addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED) },
             ContextCompat.RECEIVER_NOT_EXPORTED)
         return START_NOT_STICKY
+    }
+
+    /** Service au premier plan : « usage spécial » tant qu'il n'y a pas de capture, puis projection d'écran (+ micro/caméra). */
+    private fun startFg(proj: Boolean): Boolean {
+        val type = if (proj) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                (if (micAllowed || internalAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+                (if (camAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+        } else if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        return try { ServiceCompat.startForeground(this, 2, notification(), type); true } catch (e: Exception) { false }
+    }
+
+    /** Lance l'autorisation Android de capture si besoin (une fois par session), puis exécute l'action. */
+    private fun withProjection(action: () -> Unit) {
+        if (projection != null) { action(); return }
+        afterProjection = action
+        hidePalette()
+        try {
+            startActivity(Intent(this, ProjectionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { afterProjection = null; toast("Ouvrez Vigilis pour autoriser la capture") }
+    }
+
+    private fun attachProjection(intent: Intent) {
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+            else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)
+        if (data == null || projection != null) return
+        val audioPerm = granted(Manifest.permission.RECORD_AUDIO)
+        micAllowed = Prefs.screenMic && audioPerm
+        internalAllowed = Prefs.internalAudio && audioPerm
+        camAllowed = Prefs.camOverlay && granted(Manifest.permission.CAMERA)
+        if (!startFg(true)) { toast("Capture refusée par Android"); afterProjection = null; return }
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        projection = try { mpm.getMediaProjection(intent.getIntExtra(EXTRA_CODE, 0), data) } catch (e: Exception) { null }
+        if (projection == null) { startFg(false); afterProjection = null; toast("Capture indisponible"); return }
+        projection!!.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { main.post { detachProjection() } }
+        }, main)
+        readMetrics()
+        reader = newReader()
+        display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
+        idleSurface()
+        val next = afterProjection; afterProjection = null
+        // laisse disparaître la fenêtre d'autorisation avant d'agir
+        if (next != null) main.postDelayed({ next() }, 550)
+    }
+
+    /** Fin de la capture (arrêt depuis la barre système…) : la pastille reste, l'autorisation sera redemandée. */
+    private fun detachProjection() {
+        if (encoder != null) stopRec()
+        display?.release(); display = null
+        val r = reader; reader = null
+        bg.post { held?.close(); held = null; r?.close() }
+        projection = null
+        if (started) startFg(false)
     }
 
     // ================= Capture d'image =================
@@ -199,6 +240,7 @@ class OverlayService : LifecycleService() {
     } catch (e: Exception) { null } finally { img.close() }
 
     private fun screenshot() {
+        if (projection == null) { withProjection { screenshot() }; return }
         if (capturing || reader == null || longShots != null) return
         if (encoder != null) { toast("Capture impossible pendant l'enregistrement de l'écran"); return }
         capturing = true
@@ -248,6 +290,7 @@ class OverlayService : LifecycleService() {
     // ================= Capture longue =================
 
     private fun startLong() {
+        if (projection == null) { withProjection { startLong() }; return }
         if (encoder != null || longShots != null) return
         hidePalette(); removePreview()
         longShots = mutableListOf()
@@ -315,6 +358,7 @@ class OverlayService : LifecycleService() {
 
     private fun startRecWithCountdown() {
         hidePalette()
+        if (projection == null) { withProjection { startRecWithCountdown() }; return }
         if (encoder != null || AppState.overlay.value.countdown > 0) return
         if (!Prefs.countdown) { startRec(); return }
         var n = 3
@@ -471,10 +515,16 @@ class OverlayService : LifecycleService() {
     }
 
     private val fade = Runnable {
-        if (::bubble.isInitialized && !capturing && palette == null && !AppState.overlay.value.screenRec)
-            bubble.animate().alpha(0.45f).setDuration(400).start()
+        if (!::bubble.isInitialized || capturing || palette != null || parked) return@Runnable
+        val st = AppState.overlay.value
+        if (st.screenRec || st.countdown > 0 || longShots != null || preview != null) return@Runnable
+        if (Prefs.edgeHandle && Prefs.autoPark) park(silent = true)
+        else if (Prefs.bubbleFade) bubble.animate().alpha(0.45f).setDuration(400).start()
     }
-    private fun scheduleFade() { main.removeCallbacks(fade); if (Prefs.bubbleFade) main.postDelayed(fade, 3000) }
+    private fun scheduleFade() {
+        main.removeCallbacks(fade)
+        if (Prefs.bubbleFade || (Prefs.edgeHandle && Prefs.autoPark)) main.postDelayed(fade, if (Prefs.autoPark) 5000 else 3000)
+    }
     private fun wake() { main.removeCallbacks(fade); if (!capturing) { bubble.animate().cancel(); bubble.alpha = 1f } }
 
     private fun showBubble() {
@@ -571,49 +621,54 @@ class OverlayService : LifecycleService() {
 
     // ================= Languette (pastille rangée) =================
 
-    private fun park() {
+    private fun park(silent: Boolean = false) {
         if (parked) return
         hidePalette()
         parked = true
-        val left = lp.x + size / 2 < w / 2
+        val left = Prefs.edgeLeft
         bubble.visibility = View.GONE
-        val hw = dp(18); val hh = dp(150)
+        val hw = dp(22); val hh = dp(180)
         val bar = View(this).apply {
-            background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(Color.parseColor("#802AA39C")) }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(3).toFloat()
+                setColor(if (Prefs.handleVisible) Color.parseColor("#802AA39C") else Color.TRANSPARENT)
+            }
         }
         val frame = FrameLayout(this).apply {
-            addView(bar, FrameLayout.LayoutParams(dp(5), dp(90), Gravity.CENTER_VERTICAL or (if (left) Gravity.START else Gravity.END)))
+            addView(bar, FrameLayout.LayoutParams(dp(5), dp(100), Gravity.CENTER_VERTICAL or (if (left) Gravity.START else Gravity.END)))
         }
         val hlp = WindowManager.LayoutParams(hw, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END); x = 0
-            y = (lp.y + size / 2 - hh / 2).coerceIn(0, h - hh)
+            y = h / 2 - hh / 2
         }
         var tx = 0f
         frame.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> tx = e.rawX
-                MotionEvent.ACTION_MOVE -> if (abs(e.rawX - tx) > dp(20)) unpark(left)
-                MotionEvent.ACTION_UP -> unpark(left)
+                MotionEvent.ACTION_MOVE -> if ((if (left) e.rawX - tx else tx - e.rawX) > dp(16)) unpark()
+                MotionEvent.ACTION_UP -> unpark()
             }
             true
         }
         wm.addView(frame, hlp); handle = frame
         frame.post { frame.systemGestureExclusionRects = listOf(Rect(0, 0, frame.width, frame.height)) }
-        Haptics.tick(this)
-        toast("Pastille rangée : glissez depuis le bord pour la faire revenir")
+        if (!silent) { Haptics.tick(this); toast("Pastille rangée : glissez depuis le bord pour la rappeler") }
     }
 
-    private fun unpark(left: Boolean) {
+    private fun unpark() {
         if (!parked) return
         parked = false
         handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null
-        lp.x = if (left) dp(4) else w - size - dp(4)
-        lp.y = lp.y.coerceIn(0, h - size)
+        readMetrics()
+        lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
+        lp.y = h / 2 - size / 2
         bubble.visibility = View.VISIBLE
         try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
-        wake(); pulse(); Haptics.tick(this); scheduleFade()
+        bubble.translationX = (if (Prefs.edgeLeft) -size else size).toFloat()
+        bubble.animate().translationX(0f).setDuration(160).start()
+        wake(); Haptics.tick(this); scheduleFade()
     }
 
     // ================= Palette =================
@@ -756,6 +811,7 @@ class OverlayService : LifecycleService() {
         idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
         if (::bubble.isInitialized && !parked) snapToEdge()
+        if (parked) { handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null; parked = false; park(silent = true) }
     }
 
     private fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }

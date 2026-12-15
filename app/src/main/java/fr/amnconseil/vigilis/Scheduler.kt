@@ -47,7 +47,10 @@ class AlarmReceiver : BroadcastReceiver() {
                 Scheduler.apply(c)
             }
             Scheduler.STOP -> RecordingService.stop(c)
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Scheduler.apply(c)
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                Scheduler.apply(c)
+                if (Prefs.bubbleBoot && Prefs.bubbleAuto) startBubble(c)
+            }
         }
     }
 }

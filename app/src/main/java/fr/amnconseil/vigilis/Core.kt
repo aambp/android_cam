@@ -45,6 +45,12 @@ object Prefs {
     var segmentMin: Int get() = i("segmentMin", 0); set(v) = si("segmentMin", v)
     var bubbleSize: Int get() = i("bubbleSize", 56); set(v) = si("bubbleSize", v)
     var bubbleFade: Boolean get() = b("bubbleFade", true); set(v) = sb("bubbleFade", v)
+    var bubbleAuto: Boolean get() = b("bubbleAuto", true); set(v) = sb("bubbleAuto", v)
+    var bubbleBoot: Boolean get() = b("bubbleBoot", false); set(v) = sb("bubbleBoot", v)
+    var parkOnStart: Boolean get() = b("parkOnStart", true); set(v) = sb("parkOnStart", v)
+    var autoPark: Boolean get() = b("autoPark", true); set(v) = sb("autoPark", v)
+    var edgeLeft: Boolean get() = b("edgeLeft", true); set(v) = sb("edgeLeft", v)
+    var handleVisible: Boolean get() = b("handleVisible", false); set(v) = sb("handleVisible", v)
     var stealth: Boolean get() = b("stealth", true); set(v) = sb("stealth", v)
     var edgeHandle: Boolean get() = b("edgeHandle", true); set(v) = sb("edgeHandle", v)
     var longShot: Boolean get() = b("longShot", true); set(v) = sb("longShot", v)
@@ -103,4 +109,9 @@ object Media {
             AppState.notifyMedia(); uri
         } catch (e: Exception) { cr.delete(uri, null, null); null }
     }
+}
+
+fun startBubble(c: android.content.Context) {
+    if (!android.provider.Settings.canDrawOverlays(c) || AppState.overlay.value.active) return
+    try { androidx.core.content.ContextCompat.startForegroundService(c, android.content.Intent(c, OverlayService::class.java)) } catch (_: Exception) {}
 }

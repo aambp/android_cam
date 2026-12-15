@@ -22,7 +22,6 @@ abstract class BaseTile : TileService() {
 
     @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
-        super.onClick()
         if (active) { onActiveClick(); qsTile?.apply { state = Tile.STATE_INACTIVE; updateTile() }; return }
         val i = Intent(this, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34)
@@ -41,6 +40,10 @@ class BubbleTile : BaseTile() {
     override val active get() = AppState.overlay.value.active
     override val action = "fr.amnconseil.vigilis.BUBBLE"
     override fun onActiveClick() { startService(Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_STOP)) }
+    override fun onClick() {
+        if (!active && android.provider.Settings.canDrawOverlays(this)) { startBubble(this); qsTile?.apply { state = Tile.STATE_ACTIVE; updateTile() } }
+        else super.onClick()
+    }
 }
 
 object Tiles {

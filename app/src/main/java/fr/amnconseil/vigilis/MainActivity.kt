@@ -87,6 +87,11 @@ class MainActivity : ComponentActivity() {
         Updater.check(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (Prefs.bubbleAuto) startBubble(this)
+    }
+
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShortcut(intent) }
 
     private fun handleShortcut(i: Intent?) {
@@ -161,9 +166,7 @@ fun HomeScreen(act: ComponentActivity) {
             ContextCompat.startForegroundService(ctx, Intent(ctx, OverlayService::class.java)
                 .putExtra(OverlayService.EXTRA_CODE, r.resultCode).putExtra(OverlayService.EXTRA_DATA, r.data))
     }
-    val bubblePerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        projection.launch(ctx.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-    }
+    val bubblePerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startBubble(ctx) }
 
     fun startCam() {
         val need = mutableListOf(Manifest.permission.CAMERA)
@@ -174,28 +177,18 @@ fun HomeScreen(act: ComponentActivity) {
     }
 
     fun toggleBubble(on: Boolean) {
+        Prefs.bubbleAuto = on
         if (!on) { ctx.startService(Intent(ctx, OverlayService::class.java).setAction(OverlayService.ACTION_STOP)); return }
         if (!Settings.canDrawOverlays(ctx)) {
             ctx.toast("Autorisez « Afficher par-dessus les autres applis »")
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))); return
         }
         val need = mutableListOf<String>()
-        if (Prefs.screenMic) need += Manifest.permission.RECORD_AUDIO
+        if (Prefs.screenMic || Prefs.internalAudio) need += Manifest.permission.RECORD_AUDIO
         if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
         val missing = need.filter { !ctx.has(it) }
-        if (missing.isEmpty()) projection.launch(ctx.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-        else bubblePerms.launch(missing.toTypedArray())
+        if (missing.isEmpty()) startBubble(ctx) else bubblePerms.launch(missing.toTypedArray())
     }
-
-    val pending by AppState.pendingAction.collectAsState()
-    LaunchedEffect(pending) {
-        when (pending) {
-            "fr.amnconseil.vigilis.CAM" -> if (!AppState.cam.value.recording) startCam()
-            "fr.amnconseil.vigilis.BUBBLE" -> if (!AppState.overlay.value.active) toggleBubble(true)
-        }
-        AppState.pendingAction.value = null
-    }
-    val free = remember(cam.recording, now / 30000) { freeBytes() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
@@ -276,6 +269,7 @@ fun HomeScreen(act: ComponentActivity) {
                 Text("Autorisation « par-dessus les autres applis » requise", color = Accent, fontSize = 12.sp)
             }
             Spacer(Modifier.height(14.dp))
+            Tip(Icons.Filled.SwipeRight, "Glisser depuis le bord", "faire apparaître la pastille")
             Tip(Icons.Filled.TouchApp, "Toucher", "capture instantanée")
             Tip(Icons.Filled.PanTool, "Maintenir", "palette : capture, écran, caméra")
             Tip(Icons.Filled.OpenWith, "Glisser", "déplacer la pastille")
@@ -580,7 +574,21 @@ fun SettingsScreen(act: ComponentActivity) {
             }
             CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
             CheckRow("Éditeur de capture", "Toucher l'aperçu : rogner, annoter, flouter", editor) { editor = it; Prefs.editor = it }
-            CheckRow("Languette de bord", "Rangez la pastille, glissez depuis le bord pour la rappeler", edge) { edge = it; Prefs.edgeHandle = it }
+            var auto by remember { mutableStateOf(Prefs.bubbleAuto) }
+            var boot by remember { mutableStateOf(Prefs.bubbleBoot) }
+            var parkStart by remember { mutableStateOf(Prefs.parkOnStart) }
+            var autoPark by remember { mutableStateOf(Prefs.autoPark) }
+            var edgeLeft by remember { mutableStateOf(Prefs.edgeLeft) }
+            var handleVis by remember { mutableStateOf(Prefs.handleVisible) }
+            CheckRow("Pastille toujours active", "Démarre à l'ouverture de Vigilis", auto) { auto = it; Prefs.bubbleAuto = it; if (it) startBubble(ctx) }
+            CheckRow("Démarrer avec le téléphone", "Pastille prête dès l'allumage", boot) { boot = it; Prefs.bubbleBoot = it }
+            CheckRow("Languette de bord", "Pastille rangée, glissez depuis le bord pour la rappeler", edge) { edge = it; Prefs.edgeHandle = it }
+            if (edge) {
+                CheckRow("Rangée au démarrage", "Invisible au lancement, au milieu du bord", parkStart) { parkStart = it; Prefs.parkOnStart = it }
+                CheckRow("Se range toute seule", "Après 5 s sans utilisation", autoPark) { autoPark = it; Prefs.autoPark = it }
+                CheckRow("Languette visible", "Fin trait coloré sur le bord (sinon invisible)", handleVis) { handleVis = it; Prefs.handleVisible = it }
+                ChoiceRow("Bord", listOf("Gauche", "Droite"), if (edgeLeft) 0 else 1) { edgeLeft = it == 0; Prefs.edgeLeft = edgeLeft }
+            }
             CheckRow("Son interne", "Son des vidéos et jeux dans l'enregistrement d'écran", internal) {
                 if (it && !ctx.has(Manifest.permission.RECORD_AUDIO)) audioPerm.launch(Manifest.permission.RECORD_AUDIO)
                 else { internal = it; Prefs.internalAudio = it; ctx.toast("Relancez la pastille pour appliquer") }
