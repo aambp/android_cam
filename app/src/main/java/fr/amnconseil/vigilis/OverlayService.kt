@@ -46,6 +46,8 @@ class OverlayService : LifecycleService() {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"; const val ACTION_CAM = "cam"
         const val ACTION_PROJECTION = "projection"; const val ACTION_PROJECTION_DENIED = "projection_denied"
+        // ajout aam 
+        const val ACTION_RELEASE = "release"
         internal val NAVY = Color.parseColor("#E615254A")
         internal val TEAL = Color.parseColor("#2AA39C")
         internal val RED = Color.parseColor("#E53935")
@@ -122,6 +124,12 @@ class OverlayService : LifecycleService() {
     internal var armed: ((Image?) -> Unit)? = null
 
     internal var capturing = false
+    /** Détection de contenu protégé (FLAG_SECURE) sur les frames capturées. */
+    @Volatile internal var secureBlocked = false
+    internal var blackHits = 0
+    internal var frameTick = 0
+    internal var secureHint: TextView? = null
+    internal var lastHintAt = 0L
 
     internal val size by lazy { dp(Prefs.bubbleSize) }
 
@@ -150,6 +158,7 @@ class OverlayService : LifecycleService() {
             ACTION_CAM -> { if (!AppState.cam.value.recording) RecordingService.start(this); return START_NOT_STICKY }
             ACTION_PROJECTION -> { if (started) attachProjection(intent); return START_NOT_STICKY }
             ACTION_PROJECTION_DENIED -> { afterProjection = null; return START_NOT_STICKY }
+            ACTION_RELEASE -> { releaseProjection(); return START_NOT_STICKY }
         }
         if (started) return START_NOT_STICKY
         if (!android.provider.Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
@@ -202,14 +211,40 @@ class OverlayService : LifecycleService() {
         projection!!.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { main.post { detachProjection() } }
         }, main)
-        readMetrics()
+     /*   readMetrics()
         reader = newReader()
         display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, if (Prefs.stealth) null else reader!!.surface, null, main)
         val next = afterProjection; afterProjection = null
         // laisse disparaître la fenêtre d'autorisation avant d'agir
         if (next != null) main.postDelayed({ next() }, 550)
-    }
+    }*/
+    // aam 
+    readMetrics()
+        reader = newReader()
+        val surf = if (Prefs.stealth) null else reader!!.surface
+        var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+        if (Prefs.secureDisplay) flags = flags or DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE
+        display = try {
+            projection!!.createVirtualDisplay("vigilis", w, h, dpi, flags, surf, null, main)
+        } catch (e: Exception) {
+            if (flags != DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR) {
+                toast("Affichage sécurisé refusé, repli standard")
+                runCatching {
+                    projection!!.createVirtualDisplay("vigilis", w, h, dpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surf, null, main)
+                }.getOrNull()
+            } else null
+        }
+        if (display == null) {
+            try { projection?.stop() } catch (_: Exception) {}
+            projection = null
+            reader?.close(); reader = null
+            startFg(false); afterProjection = null
+            toast("Capture indisponible")
+            return
+        }
+        val next = afterProjection; afterProjection = null
 
     /** Discrétion maximale : libère complètement la capture (l'autorisation sera redemandée). */
     internal fun releaseProjection() {
@@ -217,7 +252,7 @@ class OverlayService : LifecycleService() {
         detachProjection()
         try { p.stop() } catch (_: Exception) {}
     }
-
+/*
     /** Fin de la capture (arrêt depuis la barre système…) : la pastille reste, l'autorisation sera redemandée. */
     internal fun detachProjection() {
         if (encoder != null) stopRec()
@@ -225,6 +260,17 @@ class OverlayService : LifecycleService() {
         val r = reader; reader = null
         bg.post { held?.close(); held = null; r?.close() }
         projection = null
+        if (started) startFg(false)
+    }
+    */
+    //aam
+    internal fun detachProjection() {
+        if (encoder != null) stopRec()
+        display?.release(); display = null
+        val r = reader; reader = null
+        bg.post { held?.close(); held = null; r?.close() }
+        projection = null
+        hideSecureHint(); secureBlocked = false; blackHits = 0
         if (started) startFg(false)
     }
 
@@ -269,7 +315,7 @@ class OverlayService : LifecycleService() {
         try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         main.removeCallbacksAndMessages(null)
         if (::wm.isInitialized) {
-            hidePalette(); removePreview(); hideCamWin()
+            hidePalette(); removePreview(); hideCamWin();hideSecureHint()
             handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
             if (::bubble.isInitialized) try { wm.removeViewImmediate(bubble) } catch (_: Exception) {}
         }
