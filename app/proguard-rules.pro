@@ -1,0 +1,2 @@
+-dontwarn **
+-keep class fr.amnconseil.vigilis.** { *; }
