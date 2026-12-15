@@ -1,5 +1,11 @@
 package fr.amnconseil.vigilis
 
+import fr.amnconseil.vigilis.OverlayService.Companion.NAVY
+import fr.amnconseil.vigilis.OverlayService.Companion.TEAL
+import fr.amnconseil.vigilis.OverlayService.Companion.RED
+import fr.amnconseil.vigilis.OverlayService.Companion.PILL
+import fr.amnconseil.vigilis.OverlayService.Companion.PILL_HOVER
+import fr.amnconseil.vigilis.OverlayService.PItem
 import android.Manifest
 import android.animation.ValueAnimator
 import android.app.*
