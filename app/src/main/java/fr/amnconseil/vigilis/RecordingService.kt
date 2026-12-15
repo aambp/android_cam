@@ -76,7 +76,7 @@ class RecordingService : LifecycleService() {
                 .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))).build()
             val vc = VideoCapture.withOutput(recorder)
             val sel = if (Prefs.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-            try { provider.unbindAll(); camera = provider.bindToLifecycle(this, sel, vc) }
+            try { camera = provider.bindToLifecycle(this, sel, vc) }
             catch (e: Exception) { toast("Caméra indisponible"); cleanup(); return@addListener }
 
             recorderObj = recorder; audioOn = audio; segment = 0
