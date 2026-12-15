@@ -76,7 +76,7 @@ class OverlayService : Service() {
     private var armed = false
 
     private var capturing = false
-    private val size by lazy { dp(56) }
+    private val size by lazy { dp(Prefs.bubbleSize) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -176,7 +176,14 @@ class OverlayService : Service() {
         main.post { if (uri != null && Prefs.preview) showPreview(bmp, uri) else if (uri == null) toast("Échec de l'enregistrement") }
     }
 
-    private fun restoreBubble() { bubble.alpha = 1f; capturing = false }
+    private fun restoreBubble() { bubble.alpha = 1f; capturing = false; scheduleFade() }
+
+    private val fade = Runnable {
+        if (::bubble.isInitialized && !capturing && palette == null && !AppState.overlay.value.screenRec)
+            bubble.animate().alpha(0.45f).setDuration(400).start()
+    }
+    private fun scheduleFade() { main.removeCallbacks(fade); if (Prefs.bubbleFade) main.postDelayed(fade, 3000) }
+    private fun wake() { main.removeCallbacks(fade); if (!capturing) { bubble.animate().cancel(); bubble.alpha = 1f } }
 
     private fun saveImage(bmp: Bitmap): Uri? {
         val v = ContentValues().apply {
@@ -265,9 +272,27 @@ class OverlayService : Service() {
         override fun run() {
             val st = AppState.overlay.value
             if (!st.screenRec) return
-            label.text = fmtDuration(System.currentTimeMillis() - st.startedAt)
+            label.text = if (st.paused) "II" else fmtDuration(st.elapsed(System.currentTimeMillis()))
             main.postDelayed(this, 1000)
         }
+    }
+
+    private fun togglePause() {
+        val mr = recorder ?: return
+        val st = AppState.overlay.value
+        val now = System.currentTimeMillis()
+        try {
+            if (st.paused) {
+                mr.resume()
+                AppState.overlay.value = st.copy(paused = false, startedAt = st.startedAt + (now - st.pausedAt))
+                bubbleBg.setColor(RED)
+            } else {
+                mr.pause()
+                AppState.overlay.value = st.copy(paused = true, pausedAt = now)
+                bubbleBg.setColor(ACCENT)
+            }
+        } catch (e: Exception) { toast("Pause indisponible"); return }
+        Haptics.tick(this); pulse(); main.removeCallbacks(timer); main.post(timer); updateNotification()
     }
 
     private fun stopRec() {
@@ -288,7 +313,7 @@ class OverlayService : Service() {
         display?.surface = reader?.surface
         AppState.overlay.value = OverlayState(active = true)
         AppState.notifyMedia()
-        setIdleLook(); Haptics.tick(this, true); pulse()
+        setIdleLook(); Haptics.tick(this, true); pulse(); scheduleFade()
         toast(if (ok) "Vidéo de l'écran enregistrée" else "Enregistrement trop court")
         updateNotification()
     }
@@ -324,6 +349,7 @@ class OverlayService : Service() {
         bubble.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    wake()
                     sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; dragging = false; longFired = false
                     main.postDelayed(longPress, 320)
                     bubble.animate().scaleX(0.88f).scaleY(0.88f).setDuration(70).start()
@@ -343,6 +369,7 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(longPress)
                     bubble.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
+                    if (!capturing) scheduleFade()
                     if (e.actionMasked == MotionEvent.ACTION_CANCEL) return@setOnTouchListener true
                     when {
                         longFired -> hovered?.let { (_, item) -> hidePalette(); item.action() }
@@ -356,12 +383,14 @@ class OverlayService : Service() {
         wm.addView(bubble, lp)
         bubble.scaleX = 0f; bubble.scaleY = 0f
         bubble.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator()).setDuration(250).start()
+        scheduleFade()
     }
 
     private fun onTap() {
         when {
             palette != null -> hidePalette()
             AppState.overlay.value.countdown > 0 -> {}
+            recorder != null && AppState.overlay.value.paused -> togglePause()
             recorder != null -> stopRec()
             else -> screenshot()
         }
@@ -392,6 +421,8 @@ class OverlayService : Service() {
         val camRec = AppState.cam.value.recording
         val items = listOf(
             PItem(R.drawable.ic_shot, "Capture") { screenshot() },
+            *(if (rec) arrayOf(PItem(if (AppState.overlay.value.paused) R.drawable.ic_screen else R.drawable.ic_pause,
+                if (AppState.overlay.value.paused) "Reprendre" else "Pause") { togglePause() }) else emptyArray()),
             PItem(if (rec) R.drawable.ic_stop else R.drawable.ic_screen, if (rec) "Arrêter l'écran" else "Enregistrer l'écran") {
                 if (recorder != null) stopRec() else startRecWithCountdown()
             },
@@ -529,7 +560,8 @@ class OverlayService : Service() {
             Intent(this, OverlayService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
         val b = NotificationCompat.Builder(this, "bubble").setSmallIcon(R.drawable.ic_rec).setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-        if (rec) b.setContentTitle("Enregistrement de l'écran").setUsesChronometer(true)
+        if (rec) b.setContentTitle(if (AppState.overlay.value.paused) "Enregistrement de l'écran en pause" else "Enregistrement de l'écran")
+            .setUsesChronometer(!AppState.overlay.value.paused)
             .setWhen(AppState.overlay.value.startedAt).addAction(0, "Arrêter", pi(ACTION_STOP_REC, 3))
         else b.setContentTitle("Pastille Vigilis active")
             .setContentText("Toucher : capture · Maintenir : palette")

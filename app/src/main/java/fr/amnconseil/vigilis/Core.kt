@@ -12,12 +12,16 @@ class VigilisApp : Application() {
 }
 
 data class CamState(val recording: Boolean = false, val startedAt: Long = 0, val torch: Boolean = false)
-data class OverlayState(val active: Boolean = false, val screenRec: Boolean = false, val startedAt: Long = 0, val countdown: Int = 0)
+data class OverlayState(val active: Boolean = false, val screenRec: Boolean = false, val startedAt: Long = 0, val countdown: Int = 0,
+    val paused: Boolean = false, val pausedAt: Long = 0) {
+    fun elapsed(now: Long) = (if (paused) pausedAt else now) - startedAt
+}
 
 object AppState {
     val cam = MutableStateFlow(CamState())
     val overlay = MutableStateFlow(OverlayState())
     val mediaChanged = MutableStateFlow(0)
+    val pendingAction = MutableStateFlow<String?>(null)
     fun notifyMedia() { mediaChanged.value = mediaChanged.value + 1 }
 }
 
@@ -38,6 +42,9 @@ object Prefs {
     var countdown: Boolean get() = b("countdown", true); set(v) = sb("countdown", v)
     var haptic: Boolean get() = b("haptic", true); set(v) = sb("haptic", v)
     var preview: Boolean get() = b("preview", true); set(v) = sb("preview", v)
+    var segmentMin: Int get() = i("segmentMin", 0); set(v) = si("segmentMin", v)
+    var bubbleSize: Int get() = i("bubbleSize", 56); set(v) = si("bubbleSize", v)
+    var bubbleFade: Boolean get() = b("bubbleFade", true); set(v) = sb("bubbleFade", v)
 }
 
 object Haptics {
@@ -55,3 +62,5 @@ fun fmtDuration(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
 }
+
+fun freeBytes(): Long = try { android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path).availableBytes } catch (_: Exception) { 0L }

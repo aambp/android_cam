@@ -1,0 +1,12 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="cam" android:enabled="true" android:icon="@drawable/ic_sc_cam"
+        android:shortcutShortLabel="@string/sc_cam">
+        <intent android:action="fr.amnconseil.vigilis.CAM"
+            android:targetPackage="fr.amnconseil.vigilis" android:targetClass="fr.amnconseil.vigilis.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="bubble" android:enabled="true" android:icon="@drawable/ic_sc_bubble"
+        android:shortcutShortLabel="@string/sc_bubble">
+        <intent android:action="fr.amnconseil.vigilis.BUBBLE"
+            android:targetPackage="fr.amnconseil.vigilis" android:targetClass="fr.amnconseil.vigilis.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -81,8 +81,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         enableEdgeToEdge()
+        handleShortcut(intent)
         setContent { VigilisTheme { VigilisApp(this) } }
         Updater.check(this)
+    }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleShortcut(intent) }
+
+    private fun handleShortcut(i: Intent?) {
+        when (i?.action) { "fr.amnconseil.vigilis.CAM", "fr.amnconseil.vigilis.BUBBLE" -> AppState.pendingAction.value = i.action }
     }
 }
 
@@ -179,10 +186,22 @@ fun HomeScreen(act: ComponentActivity) {
         else bubblePerms.launch(missing.toTypedArray())
     }
 
+    val pending by AppState.pendingAction.collectAsState()
+    LaunchedEffect(pending) {
+        when (pending) {
+            "fr.amnconseil.vigilis.CAM" -> if (!AppState.cam.value.recording) startCam()
+            "fr.amnconseil.vigilis.BUBBLE" -> if (!AppState.overlay.value.active) toggleBubble(true)
+        }
+        AppState.pendingAction.value = null
+    }
+    val free = remember(cam.recording, now / 30000) { freeBytes() }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
         Header()
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(14.dp))
+        StorageBar(free)
+        Spacer(Modifier.height(14.dp))
 
         // Carte caméra
         GlassCard {
@@ -245,7 +264,7 @@ fun HomeScreen(act: ComponentActivity) {
                     .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     BlinkDot()
                     Spacer(Modifier.width(10.dp))
-                    Text("Écran : ${fmtDuration(now - ov.startedAt)}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Text(if (ov.paused) "Écran en pause : ${fmtDuration(ov.elapsed(now))}" else "Écran : ${fmtDuration(ov.elapsed(now))}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                     TextButton(onClick = { ctx.startService(Intent(ctx, OverlayService::class.java).setAction(OverlayService.ACTION_STOP_REC)) }) {
                         Text("Arrêter", color = Color.White)
                     }
@@ -261,6 +280,20 @@ fun HomeScreen(act: ComponentActivity) {
             Tip(Icons.Filled.OpenWith, "Glisser", "déplacer la pastille")
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun StorageBar(free: Long) {
+    val gb = free / 1_073_741_824.0
+    val hours = free / (2_000_000.0 * 3600)   // ~16 Mb/s en FHD
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Navy).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.SdStorage, null, tint = if (gb < 2) RecRed else Accent, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("%.1f Go libres".format(gb), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Spacer(Modifier.weight(1f))
+        Text("≈ %.1f h de vidéo FHD".format(hours), color = Muted, fontSize = 13.sp)
     }
 }
 
@@ -463,6 +496,9 @@ fun SettingsScreen(act: ComponentActivity) {
     var countdown by remember { mutableStateOf(Prefs.countdown) }
     var haptic by remember { mutableStateOf(Prefs.haptic) }
     var preview by remember { mutableStateOf(Prefs.preview) }
+    var segment by remember { mutableIntStateOf(Prefs.segmentMin) }
+    var bsize by remember { mutableIntStateOf(Prefs.bubbleSize) }
+    var bfade by remember { mutableStateOf(Prefs.bubbleFade) }
     val pm = ctx.getSystemService(PowerManager::class.java)
     var batteryOk by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(ctx.packageName)) }
     OnResume { batteryOk = pm.isIgnoringBatteryOptimizations(ctx.packageName) }
@@ -483,6 +519,9 @@ fun SettingsScreen(act: ComponentActivity) {
                 quality = listOf("HD", "FHD", "UHD")[it]; Prefs.camQuality = quality
             }
             SwitchRow("Enregistrer le son", "Micro pendant l'enregistrement caméra", camAudio) { camAudio = it; Prefs.camAudio = it }
+            ChoiceRow("Découper les longues vidéos", listOf("Non", "10 min", "30 min", "60 min"), listOf(0, 10, 30, 60).indexOf(segment)) {
+                segment = listOf(0, 10, 30, 60)[it]; Prefs.segmentMin = segment
+            }
         }
 
         Section("Enregistrement de l'écran")
@@ -500,6 +539,10 @@ fun SettingsScreen(act: ComponentActivity) {
 
         Section("Pastille")
         GlassCard {
+            ChoiceRow("Taille", listOf("Petite", "Moyenne", "Grande"), listOf(46, 56, 68).indexOf(bsize).coerceAtLeast(0)) {
+                bsize = listOf(46, 56, 68)[it]; Prefs.bubbleSize = bsize; ctx.toast("Relancez la pastille pour appliquer")
+            }
+            SwitchRow("Pastille discrète", "Devient transparente après 3 s d'inactivité", bfade) { bfade = it; Prefs.bubbleFade = it }
             SwitchRow("Vibrations", "Retour haptique au toucher", haptic) { haptic = it; Prefs.haptic = it }
             SwitchRow("Aperçu après capture", "Miniature cliquable 3 s", preview) { preview = it; Prefs.preview = it }
         }

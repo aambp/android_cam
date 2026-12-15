@@ -37,6 +37,12 @@ class RecordingService : LifecycleService() {
     private var camera: Camera? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var starting = false
+    private var recorderObj: Recorder? = null
+    private var audioOn = false
+    private var splitting = false
+    private var segment = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val splitter = Runnable { val r = recording; if (r != null) { splitting = true; recording = null; r.stop() } }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -73,28 +79,43 @@ class RecordingService : LifecycleService() {
             try { provider.unbindAll(); camera = provider.bindToLifecycle(this, sel, vc) }
             catch (e: Exception) { toast("Caméra indisponible"); cleanup(); return@addListener }
 
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "Vigilis_cam_" + stamp())
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Vigilis")
-            }
-            val out = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-                .setContentValues(values).build()
-            var pending = recorder.prepareRecording(this, out)
-            if (audio) pending = pending.withAudioEnabled()
-            recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
-                if (ev is VideoRecordEvent.Finalize) {
-                    if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE)
-                        toast("Enregistrement interrompu (${ev.error})")
-                    else toast("Vidéo enregistrée dans Movies/Vigilis")
-                    AppState.notifyMedia(); cleanup()
-                }
-            }
+            recorderObj = recorder; audioOn = audio; segment = 0
+            if (!startSegment()) { cleanup(); return@addListener }
             starting = false
             AppState.cam.value = CamState(true, System.currentTimeMillis(), false)
             refreshNotification()
             Haptics.tick(this, true)
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startSegment(): Boolean {
+        val recorder = recorderObj ?: return false
+        if (freeBytes() < 300L * 1024 * 1024) { toast("Stockage presque plein : arrêt"); return false }
+        segment++
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "Vigilis_cam_" + stamp() + (if (segment > 1) "_p$segment" else ""))
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Vigilis")
+        }
+        val out = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(values).build()
+        var pending = recorder.prepareRecording(this, out)
+        if (audioOn) pending = pending.withAudioEnabled()
+        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
+            if (ev is VideoRecordEvent.Finalize) {
+                AppState.notifyMedia()
+                if (splitting) { splitting = false; if (!startSegment()) cleanup(); return@start }
+                if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE)
+                    toast("Enregistrement interrompu (${ev.error})")
+                else toast("Vidéo enregistrée dans Movies/Vigilis")
+                cleanup()
+            }
+        }
+        val seg = Prefs.segmentMin
+        handler.removeCallbacks(splitter)
+        if (seg > 0) handler.postDelayed(splitter, seg * 60_000L)
+        return true
     }
 
     private fun toggleTorch() {
@@ -107,12 +128,14 @@ class RecordingService : LifecycleService() {
     }
 
     private fun stopRecording() {
+        handler.removeCallbacks(splitter); splitting = false
         val r = recording
         if (r != null) { recording = null; r.stop() } else cleanup()
     }
 
     private fun cleanup() {
-        starting = false
+        handler.removeCallbacks(splitter)
+        starting = false; recorderObj = null
         camera = null
         AppState.cam.value = CamState()
         wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
