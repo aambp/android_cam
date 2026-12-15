@@ -76,3 +76,30 @@ fun fmtDuration(ms: Long): String {
 }
 
 fun freeBytes(): Long = try { android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path).availableBytes } catch (_: Exception) { 0L }
+
+/** Captures en attente (non encore enregistrées) : l'aperçu ou l'éditeur décide. */
+object PendingStore {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    fun put(b: android.graphics.Bitmap): String { val k = java.util.UUID.randomUUID().toString(); map[k] = b; return k }
+    fun get(k: String) = map[k]
+    fun take(k: String) = map.remove(k)
+}
+
+object Media {
+    fun stamp(): String = java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.FRANCE).format(java.util.Date())
+    fun saveImage(c: android.content.Context, bmp: android.graphics.Bitmap, suffix: String = ""): android.net.Uri? {
+        val cr = c.contentResolver
+        val v = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "Vigilis_${stamp()}$suffix.png")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Vigilis")
+            put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = cr.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return null
+        return try {
+            cr.openOutputStream(uri)?.use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            cr.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            AppState.notifyMedia(); uri
+        } catch (e: Exception) { cr.delete(uri, null, null); null }
+    }
+}

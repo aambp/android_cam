@@ -38,13 +38,30 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 class EditorActivity : ComponentActivity() {
+    companion object { const val EXTRA_PENDING = "pending" }
+    private var pendingKey: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         enableEdgeToEdge()
-        val uri = intent.data ?: run { finish(); return }
+        pendingKey = intent.getStringExtra(EXTRA_PENDING)
+        val uri = intent.data
+        if (uri == null && (pendingKey == null || PendingStore.get(pendingKey!!) == null)) { finish(); return }
         setContent { VigilisTheme { EditorScreen(uri) } }
     }
+
+    /** Sécurité : si l'éditeur se ferme sans décision, la capture d'origine est conservée. */
+    override fun onDestroy() {
+        if (isFinishing) pendingKey?.let { k -> PendingStore.take(k)?.let { b -> Thread { Media.saveImage(applicationContext, b) }.start() } }
+        super.onDestroy()
+    }
+
+    private fun keepOriginal() { pendingKey?.let { k -> PendingStore.take(k)?.let { b -> Thread { Media.saveImage(applicationContext, b) }.start() } }; pendingKey = null; toast("Capture enregistrée"); finish() }
+    private fun discard() { pendingKey?.let { PendingStore.take(it) }; pendingKey = null; toast("Capture supprimée"); finish() }
+
+    private fun loadAny(uri: Uri?): Bitmap? =
+        pendingKey?.let { PendingStore.get(it)?.copy(Bitmap.Config.ARGB_8888, true) } ?: uri?.let { load(it) }
 
     private fun load(uri: Uri): Bitmap? = try {
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, _, _ ->
@@ -52,7 +69,12 @@ class EditorActivity : ComponentActivity() {
         }
     } catch (e: Exception) { null }
 
-    private fun save(uri: Uri, b: Bitmap, copy: Boolean): Uri? {
+    private fun save(uri: Uri?, b: Bitmap, copy: Boolean): Uri? {
+        if (pendingKey != null || uri == null) {
+            val out = Media.saveImage(this, b)
+            if (out != null) { pendingKey?.let { PendingStore.take(it) }; pendingKey = null }
+            return out
+        }
         if (!copy) try {
             contentResolver.openOutputStream(uri, "wt")?.use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
             return uri
@@ -68,7 +90,8 @@ class EditorActivity : ComponentActivity() {
     }
 
     @Composable
-    fun EditorScreen(uri: Uri) {
+    fun EditorScreen(uri: Uri?) {
+        val pending = pendingKey != null
         val scope = rememberCoroutineScope()
         var canvas by remember { mutableStateOf<EditCanvas?>(null) }
         var tool by remember { mutableStateOf(Tool.CROP) }
@@ -79,7 +102,7 @@ class EditorActivity : ComponentActivity() {
 
         LaunchedEffect(canvas) {
             val c = canvas ?: return@LaunchedEffect
-            val b = withContext(Dispatchers.IO) { load(uri) }
+            val b = withContext(Dispatchers.IO) { loadAny(uri) }
             if (b == null) { toast("Image illisible"); finish() } else c.bmp = b
         }
 
@@ -94,7 +117,7 @@ class EditorActivity : ComponentActivity() {
                 if (out == null) { toast("Échec de l'enregistrement"); return@launch }
                 if (thenShare) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png")
                     .putExtra(Intent.EXTRA_STREAM, out).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Partager"))
-                else toast(if (copy) "Copie enregistrée" else "Capture modifiée")
+                else toast(if (pending) "Capture enregistrée" else if (copy) "Copie enregistrée" else "Capture modifiée")
                 finish()
             }
         }
@@ -103,14 +126,14 @@ class EditorActivity : ComponentActivity() {
 
         Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (dirty) confirmExit = true else finish() }) { Icon(Icons.Filled.Close, "Fermer", tint = Color.White) }
+                IconButton(onClick = { if (pending || dirty) confirmExit = true else finish() }) { Icon(Icons.Filled.Close, "Fermer", tint = Color.White) }
                 IconButton(onClick = { canvas?.undo(); tick++ }, enabled = remember(tick) { canvas?.canUndo == true }) {
                     Icon(Icons.Filled.Undo, "Annuler", tint = if (canvas?.canUndo == true) Color.White else Color.Gray)
                 }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { doSave(copy = true, thenShare = true) }) { Icon(Icons.Filled.Share, "Partager", tint = Color.White) }
-                TextButton(onClick = { doSave(copy = true) }, enabled = dirty && !busy) { Text("Copie", color = if (dirty) Color.White else Color.Gray) }
-                Button(onClick = { doSave(copy = false) }, enabled = dirty && !busy,
+                if (!pending) TextButton(onClick = { doSave(copy = true) }, enabled = dirty && !busy) { Text("Copie", color = if (dirty) Color.White else Color.Gray) }
+                Button(onClick = { doSave(copy = false) }, enabled = (pending || dirty) && !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Enregistrer") }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -144,7 +167,19 @@ class EditorActivity : ComponentActivity() {
                 ToolBtn(Icons.Filled.BlurOn, "Flouter", tool == Tool.BLUR) { tool = Tool.BLUR }
             }
         }
-        if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false },
+        androidx.activity.compose.BackHandler(enabled = pending || dirty) { confirmExit = true }
+        if (confirmExit && pending) AlertDialog(onDismissRequest = { confirmExit = false },
+            title = { Text("Que faire de cette capture ?") },
+            text = { Text(if (dirty) "Vos retouches ne sont pas enregistrées." else "Elle n'est pas encore enregistrée.") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { discard() }) { Text("Supprimer", color = RecRed) }
+                    TextButton(onClick = { keepOriginal() }) { Text("Garder l'originale") }
+                    if (dirty) TextButton(onClick = { confirmExit = false; doSave(copy = false) }) { Text("Enregistrer") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Continuer") } })
+        else if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false },
             title = { Text("Abandonner les modifications ?") },
             text = { Text("La capture d'origine reste inchangée.") },
             confirmButton = { TextButton(onClick = { finish() }) { Text("Abandonner") } },

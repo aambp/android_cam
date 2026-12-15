@@ -197,15 +197,25 @@ class OverlayService : LifecycleService() {
         grab(listOf(bubble, camWin)) { bmp ->
             main.post { restoreViews(); if (bmp != null) pulse() }
             if (bmp == null) { toast("Capture indisponible, réessayez"); return@grab }
-            val uri = saveImage(bmp)
-            AppState.notifyMedia()
-            main.post { if (uri != null && Prefs.preview) showPreview(bmp, uri) else if (uri == null) toast("Échec de l'enregistrement") }
+            deliver(bmp)
         }
     }
 
     private fun restoreViews() {
         bubble.alpha = 1f; camWin?.alpha = 1f; longBar?.alpha = 1f
         capturing = false; scheduleFade()
+    }
+
+    /** Thread bg : aperçu en attente (rien n'est enregistré tant que l'aperçu est affiché), ou enregistrement direct. */
+    private fun deliver(bmp: Bitmap) {
+        if (!Prefs.preview) { if (Media.saveImage(this, bmp) == null) toast("Échec de l'enregistrement"); return }
+        val key = PendingStore.put(bmp)
+        main.post { showPreview(bmp, key) }
+    }
+
+    private fun commitPending(key: String) {
+        val b = PendingStore.take(key) ?: return
+        bg.post { if (Media.saveImage(this, b) == null) toast("Échec de l'enregistrement") }
     }
 
     private fun saveImage(bmp: Bitmap): Uri? {
@@ -258,11 +268,7 @@ class OverlayService : LifecycleService() {
         toast("Assemblage…")
         bg.post {
             val out = try { Stitcher.stitch(shots) } catch (e: Throwable) { null }
-            val uri = out?.let { saveImage(it) }
-            AppState.notifyMedia()
-            main.post {
-                if (uri != null && out != null) { pulse(); showPreview(out, uri) } else toast("Échec de l'assemblage")
-            }
+            if (out == null) toast("Échec de l'assemblage") else { main.post { pulse() }; deliver(out) }
         }
     }
 
@@ -678,16 +684,24 @@ class OverlayService : LifecycleService() {
 
     // ================= Aperçu =================
 
-    private fun showPreview(bmp: Bitmap, uri: Uri) {
+    private var previewKey: String? = null
+
+    private fun showPreview(bmp: Bitmap, key: String) {
         removePreview()
+        previewKey = key
         val pw = dp(84); val ph = (pw * bmp.height / bmp.width.toFloat()).toInt().coerceIn(dp(60), dp(180))
         val img = ImageView(this).apply {
             setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.BLACK); setStroke(dp(2), Color.WHITE) }
             outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true
             elevation = dp(8).toFloat()
-            setOnClickListener { removePreview(); edit(uri) }
-            setOnLongClickListener { removePreview(); share(uri); true }
+            setOnClickListener { previewKey = null; removePreview(); edit(key) }
+            setOnLongClickListener {
+                previewKey = null; removePreview()
+                val b = PendingStore.take(key)
+                if (b != null) bg.post { Media.saveImage(this@OverlayService, b)?.let { u -> main.post { share(u) } } }
+                true
+            }
         }
         val plp = WindowManager.LayoutParams(pw, ph, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
@@ -698,15 +712,18 @@ class OverlayService : LifecycleService() {
         main.postDelayed({ if (preview === img) removePreview() }, 4000)
     }
 
-    private fun removePreview() { preview?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; preview = null }
+    /** Retire l'aperçu ; une capture non touchée est enregistrée telle quelle. */
+    private fun removePreview() {
+        preview?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; preview = null
+        previewKey?.let { previewKey = null; commitPending(it) }
+    }
 
-    private fun edit(uri: Uri) {
+    private fun edit(key: String) {
+        if (!Prefs.editor) { commitPending(key); return }
         try {
-            if (Prefs.editor) startActivity(Intent(this, EditorActivity::class.java).setData(uri)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
-            else startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/png")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (_: Exception) { toast("Impossible d'ouvrir la capture") }
+            startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_PENDING, key)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { commitPending(key); toast("Éditeur indisponible : capture enregistrée") }
     }
 
     private fun share(uri: Uri) {
