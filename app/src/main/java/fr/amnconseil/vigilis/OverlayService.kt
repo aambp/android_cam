@@ -300,7 +300,9 @@ class OverlayService : LifecycleService() {
         val old = reader
         val nr = newReader()
         reader = nr
-        display?.resize(w, h, dpi)
+       // display?.resize(w, h, dpi)
+        //Aam
+        runCatching { display?.resize(w, h, dpi) }
         idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
         if (::bubble.isInitialized && !parked) snapToEdge()
@@ -308,7 +310,8 @@ class OverlayService : LifecycleService() {
     }
 
     internal fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }
-
+    //aam
+    internal fun openSecureSettings() = Root.open(this)
     override fun onDestroy() {
         if (encoder != null) stopRec()
         if (longShots != null) { longShots = null; longBar?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} } }
