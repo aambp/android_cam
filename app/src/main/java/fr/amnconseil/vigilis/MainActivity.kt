@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         enableEdgeToEdge()
+        Tiles.enable(this, Prefs.tiles); Scheduler.apply(this)
         handleShortcut(intent)
         setContent { VigilisTheme { VigilisApp(this) } }
         Updater.check(this)
@@ -436,8 +437,12 @@ fun GalleryScreen(act: ComponentActivity) {
                     Box {
                         Thumb(m, Modifier.combinedClickable(onClick = { openMedia(ctx, m) }, onLongClick = { menuFor = m }))
                         DropdownMenu(expanded = menuFor == m, onDismissRequest = { menuFor = null }) {
-                            DropdownMenuItem(text = { Text("Ouvrir") }, leadingIcon = { Icon(Icons.Filled.OpenInNew, null) },
+                            DropdownMenuItem(text = { Text(if (m.video) "Lire" else "Modifier") },
+                                leadingIcon = { Icon(if (m.video) Icons.Filled.PlayArrow else Icons.Filled.Edit, null) },
                                 onClick = { menuFor = null; openMedia(ctx, m) })
+                            if (!m.video) DropdownMenuItem(text = { Text("Afficher") }, leadingIcon = { Icon(Icons.Filled.OpenInNew, null) },
+                                onClick = { menuFor = null; try { ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(m.uri, "image/*")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) {} })
                             DropdownMenuItem(text = { Text("Partager") }, leadingIcon = { Icon(Icons.Filled.Share, null) },
                                 onClick = { menuFor = null; shareMedia(ctx, m) })
                             DropdownMenuItem(text = { Text("Supprimer") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
@@ -474,7 +479,9 @@ fun Thumb(m: MediaItem, modifier: Modifier) {
 }
 
 fun openMedia(c: Context, m: MediaItem) = try {
-    c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(m.uri, if (m.video) "video/mp4" else "image/*")
+    if (!m.video && Prefs.editor) c.startActivity(Intent(c, EditorActivity::class.java).setData(m.uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+    else c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(m.uri, if (m.video) "video/mp4" else "image/*")
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
 } catch (_: Exception) { c.toast("Aucune appli pour ouvrir ce fichier") }
 
@@ -547,6 +554,66 @@ fun SettingsScreen(act: ComponentActivity) {
             SwitchRow("Aperçu après capture", "Miniature cliquable 3 s", preview) { preview = it; Prefs.preview = it }
         }
 
+        Section("Fonctions")
+        GlassCard {
+            var longShot by remember { mutableStateOf(Prefs.longShot) }
+            var editor by remember { mutableStateOf(Prefs.editor) }
+            var edge by remember { mutableStateOf(Prefs.edgeHandle) }
+            var internal by remember { mutableStateOf(Prefs.internalAudio) }
+            var camOv by remember { mutableStateOf(Prefs.camOverlay) }
+            var tiles by remember { mutableStateOf(Prefs.tiles) }
+            var charger by remember { mutableStateOf(Prefs.chargerStart) }
+            var chargerStop by remember { mutableStateOf(Prefs.chargerStop) }
+            var sched by remember { mutableStateOf(Prefs.schedOn) }
+            var hour by remember { mutableIntStateOf(Prefs.schedHour) }
+            var min by remember { mutableIntStateOf(Prefs.schedMin) }
+            var dur by remember { mutableIntStateOf(Prefs.schedDuration) }
+            val audioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                internal = ok; Prefs.internalAudio = ok; if (ok) ctx.toast("Relancez la pastille pour appliquer")
+            }
+            val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                camOv = ok; Prefs.camOverlay = ok; if (ok) ctx.toast("Relancez la pastille pour appliquer")
+            }
+            CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
+            CheckRow("Éditeur de capture", "Toucher l'aperçu : rogner, annoter, flouter", editor) { editor = it; Prefs.editor = it }
+            CheckRow("Languette de bord", "Rangez la pastille, glissez depuis le bord pour la rappeler", edge) { edge = it; Prefs.edgeHandle = it }
+            CheckRow("Son interne", "Son des vidéos et jeux dans l'enregistrement d'écran", internal) {
+                if (it && !ctx.has(Manifest.permission.RECORD_AUDIO)) audioPerm.launch(Manifest.permission.RECORD_AUDIO)
+                else { internal = it; Prefs.internalAudio = it; ctx.toast("Relancez la pastille pour appliquer") }
+            }
+            CheckRow("Vignette caméra", "Votre visage en incrustation pendant l'enregistrement d'écran", camOv) {
+                if (it && !ctx.has(Manifest.permission.CAMERA)) camPerm.launch(Manifest.permission.CAMERA)
+                else { camOv = it; Prefs.camOverlay = it; ctx.toast("Relancez la pastille pour appliquer") }
+            }
+            CheckRow("Tuiles Réglages rapides", "Caméra et pastille depuis le volet de notifications", tiles) {
+                tiles = it; Prefs.tiles = it; Tiles.enable(ctx, it)
+            }
+            CheckRow("Filmer au branchement du chargeur", "Nécessite la pastille active", charger) { charger = it; Prefs.chargerStart = it }
+            if (charger) CheckRow("Arrêter au débranchement", "Coupe la caméra quand le chargeur est retiré", chargerStop) {
+                chargerStop = it; Prefs.chargerStop = it
+            }
+            CheckRow("Démarrage programmé", "Chaque jour à %02d:%02d pendant %d min (pastille active)".format(hour, min, dur), sched) {
+                sched = it; Prefs.schedOn = it; Scheduler.apply(ctx)
+            }
+            if (sched) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = {
+                        android.app.TimePickerDialog(ctx, { _, hh, mm ->
+                            hour = hh; min = mm; Prefs.schedHour = hh; Prefs.schedMin = mm; Scheduler.apply(ctx)
+                        }, hour, min, true).show()
+                    }) { Icon(Icons.Filled.Schedule, null); Spacer(Modifier.width(8.dp)); Text("%02d:%02d".format(hour, min)) }
+                }
+                ChoiceRow("Durée", listOf("15 min", "30 min", "1 h", "2 h"), listOf(15, 30, 60, 120).indexOf(dur).coerceAtLeast(0)) {
+                    dur = listOf(15, 30, 60, 120)[it]; Prefs.schedDuration = dur
+                }
+            }
+            ActionRow(Icons.Filled.TouchApp, "Afficher les appuis à l'écran",
+                "Android le réserve aux Options pour les développeurs : activez « Afficher les appuis »") {
+                try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                catch (_: Exception) { ctx.toast("Activez d'abord les Options pour les développeurs") }
+            }
+        }
+
         Section("Système")
         GlassCard {
             ActionRow(Icons.Filled.BatteryChargingFull, "Optimisation batterie",
@@ -582,6 +649,19 @@ fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) 
             Text(sub, color = Muted, fontSize = 12.sp)
         }
         Switch(checked = checked, onCheckedChange = onChange, colors = SwitchDefaults.colors(checkedTrackColor = Accent))
+    }
+}
+
+@Composable
+fun CheckRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = checked, onCheckedChange = onChange,
+            colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = Muted, checkmarkColor = Color.White))
+        Spacer(Modifier.width(6.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(sub, color = Muted, fontSize = 12.sp)
+        }
     }
 }
 

@@ -13,7 +13,6 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -23,24 +22,31 @@ import android.util.DisplayMetrics
 import android.view.*
 import android.view.animation.OvershootInterpolator
 import android.widget.*
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleService
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
  * Pastille flottante.
- * Toucher : capture instantanée (ou arrêt de l'enregistrement écran en cours).
- * Maintenir : palette Capture / Écran / Caméra / Fermer (on peut glisser le doigt sur un choix puis relâcher).
- * Glisser : déplacer (aimantée au bord).
+ * Toucher : capture instantanée (ou arrêt / reprise de l'enregistrement écran).
+ * Maintenir : palette (glisser le doigt sur un choix puis relâcher).
+ * Glisser : déplacer ; lâcher à moitié hors de l'écran : ranger (si la languette est activée).
  */
-class OverlayService : Service() {
+class OverlayService : LifecycleService() {
     companion object {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
-        const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"
+        const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"; const val ACTION_CAM = "cam"
         private val NAVY = Color.parseColor("#E615254A")
-        private val ACCENT = Color.parseColor("#2AA39C")
+        private val TEAL = Color.parseColor("#2AA39C")
         private val RED = Color.parseColor("#E53935")
         private val PILL = Color.parseColor("#F215254A")
         private val PILL_HOVER = Color.parseColor("#FF22407F")
@@ -58,40 +64,62 @@ class OverlayService : Service() {
     private var paletteRows = listOf<Pair<View, PItem>>()
     private var hovered: Pair<View, PItem>? = null
     private var preview: View? = null
+    private var handle: View? = null
+    private var parked = false
+    private var longBar: View? = null
+    private var longShots: MutableList<Bitmap>? = null
+    private var longCount: TextView? = null
+    private var camWin: View? = null
+    private var camPreview: Preview? = null
 
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
-    private var recorder: MediaRecorder? = null
+    private var encoder: ScreenEncoder? = null
     private var recPfd: ParcelFileDescriptor? = null
     private var recUri: Uri? = null
     private var w = 0; private var h = 0; private var dpi = 0
     private var micAllowed = false
+    private var internalAllowed = false
+    private var camAllowed = false
 
     private val main = Handler(Looper.getMainLooper())
     private val bgThread = HandlerThread("vigilis-capture").apply { start() }
     private val bg = Handler(bgThread.looper)
-    // Accès uniquement depuis le thread bg
     private var held: Image? = null
-    private var armed = false
+    private var armed: ((Image?) -> Unit)? = null
 
     private var capturing = false
     private val size by lazy { dp(Prefs.bubbleSize) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
-    override fun onBind(i: Intent?): IBinder? = null
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_POWER_CONNECTED -> if (Prefs.chargerStart && !AppState.cam.value.recording) RecordingService.start(c)
+                Intent.ACTION_POWER_DISCONNECTED -> if (Prefs.chargerStart && Prefs.chargerStop && AppState.cam.value.recording) RecordingService.stop(c)
+            }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            ACTION_STOP_REC -> { if (recorder != null) stopRec(); return START_NOT_STICKY }
+            ACTION_STOP_REC -> { if (encoder != null) stopRec(); return START_NOT_STICKY }
+            ACTION_CAM -> { if (!AppState.cam.value.recording) RecordingService.start(this); return START_NOT_STICKY }
         }
         if (projection != null) return START_NOT_STICKY
 
-        micAllowed = Prefs.screenMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val audioPerm = granted(Manifest.permission.RECORD_AUDIO)
+        micAllowed = Prefs.screenMic && audioPerm
+        internalAllowed = Prefs.internalAudio && audioPerm
+        camAllowed = Prefs.camOverlay && granted(Manifest.permission.CAMERA)
         val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-            (if (micAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
-        try { ServiceCompat.startForeground(this, 2, notification(false), type) }
+            (if (micAllowed || internalAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+            (if (camAllowed) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0)
+        try { ServiceCompat.startForeground(this, 2, notification(), type) }
         catch (e: Exception) { stopSelf(); return START_NOT_STICKY }
 
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
@@ -111,10 +139,13 @@ class OverlayService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
         showBubble()
         AppState.overlay.value = OverlayState(active = true)
+        ContextCompat.registerReceiver(this, powerReceiver,
+            IntentFilter().apply { addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED) },
+            ContextCompat.RECEIVER_NOT_EXPORTED)
         return START_NOT_STICKY
     }
 
-    // ---------- Écran / capture ----------
+    // ================= Capture d'image =================
 
     private fun readMetrics() {
         val m = DisplayMetrics()
@@ -127,63 +158,55 @@ class OverlayService : Service() {
             setOnImageAvailableListener({ r -> onFrame(r) }, bg)
         }
 
-    /** Garde toujours la dernière image affichée ; si une capture est armée, l'utilise immédiatement. */
     private fun onFrame(r: ImageReader) {
         val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
         held?.close(); held = img
-        if (armed) { armed = false; val i = held!!; held = null; process(i) }
+        val cb = armed
+        if (cb != null) { armed = null; held = null; cb(img) }
     }
 
-    private fun screenshot() {
-        if (capturing || reader == null) return
-        if (recorder != null) { toast("Capture impossible pendant l'enregistrement de l'écran"); return }
-        capturing = true
-        Haptics.tick(this)
-        hidePalette(); removePreview()
-        bubble.alpha = 0f
-        // Deux frames pour que l'écran sans pastille soit composé, puis on prend la prochaine image (ou la dernière).
+    /** Masque les vues, attend que l'écran sans elles soit composé, puis rend un Bitmap (thread bg). */
+    private fun grab(hide: List<View?>, done: (Bitmap?) -> Unit) {
+        hide.forEach { it?.alpha = 0f }
         val ch = Choreographer.getInstance()
         ch.postFrameCallback { ch.postFrameCallback {
             bg.post {
-                armed = true
+                val cb: (Image?) -> Unit = { img -> done(img?.let { toBitmap(it) }) }
+                armed = cb
                 bg.postDelayed({
-                    if (armed) {
-                        armed = false
-                        val i = held; held = null
-                        if (i != null) process(i) else main.post { restoreBubble(); toast("Capture indisponible, réessayez") }
-                    }
+                    if (armed === cb) { armed = null; val i = held; held = null; cb(i) }
                 }, 60)
             }
         } }
     }
 
-    /** Thread bg. */
-    private fun process(img: Image) {
-        val bmp: Bitmap
-        try {
-            val p = img.planes[0]
-            val rowPx = p.rowStride / p.pixelStride
-            val iw = img.width; val ih = img.height
-            val full = Bitmap.createBitmap(rowPx, ih, Bitmap.Config.ARGB_8888)
-            full.copyPixelsFromBuffer(p.buffer)
-            bmp = if (rowPx != iw) Bitmap.createBitmap(full, 0, 0, iw, ih).also { full.recycle() } else full
-        } catch (e: Exception) {
-            main.post { restoreBubble(); toast("Échec de la capture") }; return
-        } finally { img.close() }
-        main.post { restoreBubble(); pulse() }
-        val uri = saveImage(bmp)
-        AppState.notifyMedia()
-        main.post { if (uri != null && Prefs.preview) showPreview(bmp, uri) else if (uri == null) toast("Échec de l'enregistrement") }
+    private fun toBitmap(img: Image): Bitmap? = try {
+        val p = img.planes[0]
+        val rowPx = p.rowStride / p.pixelStride
+        val full = Bitmap.createBitmap(rowPx, img.height, Bitmap.Config.ARGB_8888)
+        full.copyPixelsFromBuffer(p.buffer)
+        if (rowPx != img.width) Bitmap.createBitmap(full, 0, 0, img.width, img.height).also { full.recycle() } else full
+    } catch (e: Exception) { null } finally { img.close() }
+
+    private fun screenshot() {
+        if (capturing || reader == null || longShots != null) return
+        if (encoder != null) { toast("Capture impossible pendant l'enregistrement de l'écran"); return }
+        capturing = true
+        Haptics.tick(this)
+        hidePalette(); removePreview()
+        grab(listOf(bubble, camWin)) { bmp ->
+            main.post { restoreViews(); if (bmp != null) pulse() }
+            if (bmp == null) { toast("Capture indisponible, réessayez"); return@grab }
+            val uri = saveImage(bmp)
+            AppState.notifyMedia()
+            main.post { if (uri != null && Prefs.preview) showPreview(bmp, uri) else if (uri == null) toast("Échec de l'enregistrement") }
+        }
     }
 
-    private fun restoreBubble() { bubble.alpha = 1f; capturing = false; scheduleFade() }
-
-    private val fade = Runnable {
-        if (::bubble.isInitialized && !capturing && palette == null && !AppState.overlay.value.screenRec)
-            bubble.animate().alpha(0.45f).setDuration(400).start()
+    private fun restoreViews() {
+        bubble.alpha = 1f; camWin?.alpha = 1f; longBar?.alpha = 1f
+        capturing = false; scheduleFade()
     }
-    private fun scheduleFade() { main.removeCallbacks(fade); if (Prefs.bubbleFade) main.postDelayed(fade, 3000) }
-    private fun wake() { main.removeCallbacks(fade); if (!capturing) { bubble.animate().cancel(); bubble.alpha = 1f } }
 
     private fun saveImage(bmp: Bitmap): Uri? {
         val v = ContentValues().apply {
@@ -202,14 +225,84 @@ class OverlayService : Service() {
 
     private fun stamp() = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.FRANCE).format(Date())
 
-    // ---------- Enregistrement écran ----------
+    // ================= Capture longue =================
+
+    private fun startLong() {
+        if (encoder != null || longShots != null) return
+        hidePalette(); removePreview()
+        longShots = mutableListOf()
+        bubble.visibility = View.INVISIBLE
+        showLongBar()
+        addLong()
+    }
+
+    private fun addLong() {
+        if (capturing) return
+        capturing = true; Haptics.tick(this)
+        grab(listOf(longBar, camWin)) { bmp ->
+            main.post {
+                if (bmp != null) longShots?.add(bmp)
+                restoreViews()
+                updateLongBar()
+                if (bmp == null) toast("Image ignorée, réessayez")
+            }
+        }
+    }
+
+    private fun finishLong(cancel: Boolean) {
+        val shots = longShots ?: return
+        longShots = null
+        longBar?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; longBar = null
+        bubble.visibility = View.VISIBLE; scheduleFade()
+        if (cancel || shots.isEmpty()) { toast("Capture longue annulée"); return }
+        toast("Assemblage…")
+        bg.post {
+            val out = try { Stitcher.stitch(shots) } catch (e: Throwable) { null }
+            val uri = out?.let { saveImage(it) }
+            AppState.notifyMedia()
+            main.post {
+                if (uri != null && out != null) { pulse(); showPreview(out, uri) } else toast("Échec de l'assemblage")
+            }
+        }
+    }
+
+    private fun showLongBar() {
+        fun btn(text: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+            this.text = text; setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(color) }
+            setOnClickListener { onClick() }
+        }
+        val count = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(8), 0, dp(8), 0) }
+        longCount = count
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(30).toFloat(); setColor(PILL) }
+            elevation = dp(8).toFloat()
+            addView(btn("✕", Color.parseColor("#33FFFFFF")) { finishLong(true) })
+            addView(count)
+            addView(btn("＋ Ajouter", Color.parseColor("#22407F")) { addLong() }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            addView(btn("✓ Terminer", TEAL) { finishLong(false) })
+        }
+        val l = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(90)
+        }
+        wm.addView(row, l); longBar = row
+        toast("Faites défiler un peu, puis « Ajouter ». Répétez, puis « Terminer ».")
+    }
+
+    private fun updateLongBar() { longCount?.text = "${longShots?.size ?: 0} img" }
+
+    // ================= Enregistrement écran =================
 
     private fun startRecWithCountdown() {
         hidePalette()
-        if (recorder != null || AppState.overlay.value.countdown > 0) return
+        if (encoder != null || AppState.overlay.value.countdown > 0) return
         if (!Prefs.countdown) { startRec(); return }
         var n = 3
-        bubbleBg.setColor(ACCENT); icon.visibility = View.GONE; label.visibility = View.VISIBLE
+        wake(); bubbleBg.setColor(TEAL); icon.visibility = View.GONE; label.visibility = View.VISIBLE
         val tick = object : Runnable {
             override fun run() {
                 if (n == 0) { AppState.overlay.value = AppState.overlay.value.copy(countdown = 0); startRec(); return }
@@ -234,36 +327,26 @@ class OverlayService : Service() {
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             recUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v) ?: throw IllegalStateException()
-            recPfd = contentResolver.openFileDescriptor(recUri!!, "w")
-            val mr = MediaRecorder(this)
-            if (micAllowed) mr.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mr.setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mr.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            if (micAllowed) {
-                mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                mr.setAudioEncodingBitRate(128_000); mr.setAudioSamplingRate(44_100)
-            }
-            mr.setVideoSize(rw, rh); mr.setVideoFrameRate(fps)
-            mr.setVideoEncodingBitRate((rw.toLong() * rh * fps / 8).coerceIn(2_000_000, 20_000_000).toInt())
-            mr.setOutputFile(recPfd!!.fileDescriptor)
-            mr.prepare()
-            recorder = mr
+            recPfd = contentResolver.openFileDescriptor(recUri!!, "rw")
+            val bitrate = (rw.toLong() * rh * fps / 8).coerceIn(2_000_000, 20_000_000).toInt()
+            val enc = ScreenEncoder(rw, rh, fps, bitrate, recPfd!!.fileDescriptor, projection, internalAllowed, micAllowed)
+            enc.start()
+            encoder = enc
             display?.resize(rw, rh, dpi)
-            display?.surface = mr.surface
-            mr.start()
+            display?.surface = enc.surface
+            if ((internalAllowed || micAllowed) && !enc.hasAudio) toast("Son indisponible : vidéo sans audio")
         } catch (e: Exception) {
-            recorder?.release(); recorder = null
+            encoder = null
             recPfd?.close(); recPfd = null
             recUri?.let { contentResolver.delete(it, null, null) }; recUri = null
             display?.resize(w, h, dpi); display?.surface = reader?.surface
             setIdleLook(); toast("Impossible d'enregistrer l'écran"); return
         }
-        val now = System.currentTimeMillis()
-        AppState.overlay.value = OverlayState(active = true, screenRec = true, startedAt = now)
+        AppState.overlay.value = OverlayState(active = true, screenRec = true, startedAt = System.currentTimeMillis())
         bubbleBg.setColor(RED); icon.visibility = View.GONE; label.visibility = View.VISIBLE
         label.text = "00:00"
-        Haptics.tick(this, true); pulse()
+        Haptics.tick(this, true); pulse(); wake()
+        if (camAllowed) showCamWin()
         main.post(timer)
         updateNotification()
     }
@@ -278,54 +361,108 @@ class OverlayService : Service() {
     }
 
     private fun togglePause() {
-        val mr = recorder ?: return
+        val enc = encoder ?: return
         val st = AppState.overlay.value
         val now = System.currentTimeMillis()
-        try {
-            if (st.paused) {
-                mr.resume()
-                AppState.overlay.value = st.copy(paused = false, startedAt = st.startedAt + (now - st.pausedAt))
-                bubbleBg.setColor(RED)
-            } else {
-                mr.pause()
-                AppState.overlay.value = st.copy(paused = true, pausedAt = now)
-                bubbleBg.setColor(ACCENT)
-            }
-        } catch (e: Exception) { toast("Pause indisponible"); return }
+        if (st.paused) {
+            enc.resume()
+            AppState.overlay.value = st.copy(paused = false, startedAt = st.startedAt + (now - st.pausedAt))
+            bubbleBg.setColor(RED)
+        } else {
+            enc.pause()
+            AppState.overlay.value = st.copy(paused = true, pausedAt = now)
+            bubbleBg.setColor(TEAL)
+        }
         Haptics.tick(this); pulse(); main.removeCallbacks(timer); main.post(timer); updateNotification()
     }
 
     private fun stopRec() {
         hidePalette()
         main.removeCallbacks(timer)
-        val mr = recorder ?: return
-        recorder = null
-        var ok = true
-        try { mr.stop() } catch (e: Exception) { ok = false }
-        mr.release()
-        recPfd?.close(); recPfd = null
-        recUri?.let { u ->
-            if (ok) contentResolver.update(u, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-            else contentResolver.delete(u, null, null)
-        }
-        recUri = null
-        display?.resize(w, h, dpi)
+        val enc = encoder ?: return
+        encoder = null
         display?.surface = reader?.surface
+        display?.resize(w, h, dpi)
+        hideCamWin()
         AppState.overlay.value = OverlayState(active = true)
-        AppState.notifyMedia()
         setIdleLook(); Haptics.tick(this, true); pulse(); scheduleFade()
-        toast(if (ok) "Vidéo de l'écran enregistrée" else "Enregistrement trop court")
         updateNotification()
+        val pfd = recPfd; val uri = recUri
+        recPfd = null; recUri = null
+        Thread {
+            val ok = enc.stop()
+            try { pfd?.close() } catch (_: Exception) {}
+            uri?.let { u ->
+                if (ok) contentResolver.update(u, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                else contentResolver.delete(u, null, null)
+            }
+            AppState.notifyMedia()
+            toast(if (ok) "Vidéo de l'écran enregistrée" else "Enregistrement trop court")
+        }.start()
     }
 
-    // ---------- Pastille ----------
+    // ================= Vignette caméra =================
+
+    private fun showCamWin() {
+        if (camWin != null) return
+        val s = dp(118)
+        val pv = PreviewView(this).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+        val frame = FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.BLACK) }
+            outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true
+            elevation = dp(6).toFloat()
+            addView(pv, FrameLayout.LayoutParams(-1, -1))
+            addView(View(context).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(3), TEAL); setColor(Color.TRANSPARENT) }
+            }, FrameLayout.LayoutParams(-1, -1))
+        }
+        val clp = WindowManager.LayoutParams(s, s, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START; x = dp(16); y = dp(140)
+        }
+        var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
+        frame.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx = clp.x; sy = clp.y; tx = e.rawX; ty = e.rawY }
+                MotionEvent.ACTION_MOVE -> { clp.x = sx + (e.rawX - tx).toInt(); clp.y = sy + (e.rawY - ty).toInt(); wm.updateViewLayout(frame, clp) }
+            }
+            true
+        }
+        wm.addView(frame, clp); camWin = frame
+        val f = ProcessCameraProvider.getInstance(this)
+        f.addListener({
+            try {
+                val prev = Preview.Builder().build().also { it.setSurfaceProvider(pv.surfaceProvider) }
+                f.get().bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, prev)
+                camPreview = prev
+            } catch (e: Exception) { toast("Caméra frontale indisponible"); hideCamWin() }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun hideCamWin() {
+        camPreview?.let { p -> try { ProcessCameraProvider.getInstance(this).get().unbind(p) } catch (_: Exception) {} }
+        camPreview = null
+        camWin?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; camWin = null
+    }
+
+    // ================= Pastille =================
 
     private fun setIdleLook() {
         bubbleBg.setColor(NAVY); icon.visibility = View.VISIBLE; label.visibility = View.GONE
     }
 
+    private val fade = Runnable {
+        if (::bubble.isInitialized && !capturing && palette == null && !AppState.overlay.value.screenRec)
+            bubble.animate().alpha(0.45f).setDuration(400).start()
+    }
+    private fun scheduleFade() { main.removeCallbacks(fade); if (Prefs.bubbleFade) main.postDelayed(fade, 3000) }
+    private fun wake() { main.removeCallbacks(fade); if (!capturing) { bubble.animate().cancel(); bubble.alpha = 1f } }
+
     private fun showBubble() {
-        bubbleBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(NAVY); setStroke(dp(2), ACCENT) }
+        bubbleBg = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(NAVY); setStroke(dp(2), TEAL) }
         icon = ImageView(this).apply { setImageResource(R.drawable.ic_bubble) }
         label = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 13f; typeface = Typeface.DEFAULT_BOLD
@@ -333,7 +470,7 @@ class OverlayService : Service() {
         }
         bubble = FrameLayout(this).apply {
             background = bubbleBg; elevation = dp(6).toFloat()
-            val pad = size / 4
+            val pad = size / 5
             addView(icon, FrameLayout.LayoutParams(size - 2 * pad, size - 2 * pad, Gravity.CENTER))
             addView(label, FrameLayout.LayoutParams(-1, -1))
         }
@@ -373,7 +510,10 @@ class OverlayService : Service() {
                     if (e.actionMasked == MotionEvent.ACTION_CANCEL) return@setOnTouchListener true
                     when {
                         longFired -> hovered?.let { (_, item) -> hidePalette(); item.action() }
-                        dragging -> snapToEdge()
+                        dragging -> {
+                            val off = lp.x < -size / 2 || lp.x > w - size / 2
+                            if (off && Prefs.edgeHandle && encoder == null) park() else snapToEdge()
+                        }
                         else -> onTap()
                     }
                 }
@@ -387,11 +527,12 @@ class OverlayService : Service() {
     }
 
     private fun onTap() {
+        val st = AppState.overlay.value
         when {
             palette != null -> hidePalette()
-            AppState.overlay.value.countdown > 0 -> {}
-            recorder != null && AppState.overlay.value.paused -> togglePause()
-            recorder != null -> stopRec()
+            st.countdown > 0 -> {}
+            encoder != null && st.paused -> togglePause()
+            encoder != null -> stopRec()
             else -> screenshot()
         }
     }
@@ -412,25 +553,74 @@ class OverlayService : Service() {
         }.start()
     }
 
-    // ---------- Palette ----------
+    // ================= Languette (pastille rangée) =================
+
+    private fun park() {
+        if (parked) return
+        hidePalette()
+        parked = true
+        val left = lp.x + size / 2 < w / 2
+        bubble.visibility = View.GONE
+        val hw = dp(18); val hh = dp(150)
+        val bar = View(this).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(Color.parseColor("#802AA39C")) }
+        }
+        val frame = FrameLayout(this).apply {
+            addView(bar, FrameLayout.LayoutParams(dp(5), dp(90), Gravity.CENTER_VERTICAL or (if (left) Gravity.START else Gravity.END)))
+        }
+        val hlp = WindowManager.LayoutParams(hw, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END); x = 0
+            y = (lp.y + size / 2 - hh / 2).coerceIn(0, h - hh)
+        }
+        var tx = 0f
+        frame.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> tx = e.rawX
+                MotionEvent.ACTION_MOVE -> if (abs(e.rawX - tx) > dp(20)) unpark(left)
+                MotionEvent.ACTION_UP -> unpark(left)
+            }
+            true
+        }
+        wm.addView(frame, hlp); handle = frame
+        frame.post { frame.systemGestureExclusionRects = listOf(Rect(0, 0, frame.width, frame.height)) }
+        Haptics.tick(this)
+        toast("Pastille rangée : glissez depuis le bord pour la faire revenir")
+    }
+
+    private fun unpark(left: Boolean) {
+        if (!parked) return
+        parked = false
+        handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null
+        lp.x = if (left) dp(4) else w - size - dp(4)
+        lp.y = lp.y.coerceIn(0, h - size)
+        bubble.visibility = View.VISIBLE
+        try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
+        wake(); pulse(); Haptics.tick(this); scheduleFade()
+    }
+
+    // ================= Palette =================
 
     private fun showPalette() {
         if (palette != null) return
         Haptics.tick(this, true)
-        val rec = recorder != null
+        val rec = encoder != null
+        val paused = AppState.overlay.value.paused
         val camRec = AppState.cam.value.recording
-        val items = listOf(
-            PItem(R.drawable.ic_shot, "Capture") { screenshot() },
-            *(if (rec) arrayOf(PItem(if (AppState.overlay.value.paused) R.drawable.ic_screen else R.drawable.ic_pause,
-                if (AppState.overlay.value.paused) "Reprendre" else "Pause") { togglePause() }) else emptyArray()),
-            PItem(if (rec) R.drawable.ic_stop else R.drawable.ic_screen, if (rec) "Arrêter l'écran" else "Enregistrer l'écran") {
-                if (recorder != null) stopRec() else startRecWithCountdown()
-            },
-            PItem(if (camRec) R.drawable.ic_stop else R.drawable.ic_cam, if (camRec) "Arrêter la caméra" else "Filmer (caméra)") {
-                if (AppState.cam.value.recording) RecordingService.stop(this) else RecordingService.start(this)
-            },
-            PItem(R.drawable.ic_close, "Fermer la pastille") { stopSelf() }
-        )
+        val items = mutableListOf<PItem>()
+        if (!rec) items += PItem(R.drawable.ic_shot, "Capture") { screenshot() }
+        if (!rec && Prefs.longShot) items += PItem(R.drawable.ic_long, "Capture longue") { startLong() }
+        if (rec) items += PItem(if (paused) R.drawable.ic_screen else R.drawable.ic_pause, if (paused) "Reprendre" else "Pause") { togglePause() }
+        items += PItem(if (rec) R.drawable.ic_stop else R.drawable.ic_screen, if (rec) "Arrêter l'écran" else "Enregistrer l'écran") {
+            if (encoder != null) stopRec() else startRecWithCountdown()
+        }
+        items += PItem(if (camRec) R.drawable.ic_stop else R.drawable.ic_cam, if (camRec) "Arrêter la caméra" else "Filmer (caméra)") {
+            if (AppState.cam.value.recording) RecordingService.stop(this) else RecordingService.start(this)
+        }
+        if (!rec && Prefs.edgeHandle) items += PItem(R.drawable.ic_park, "Ranger la pastille") { park() }
+        items += PItem(R.drawable.ic_close, "Fermer la pastille") { stopSelf() }
+
         val left = lp.x + size / 2 < w / 2
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
         val rows = items.map { item ->
@@ -454,12 +644,13 @@ class OverlayService : Service() {
             addView(col)
             setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) hidePalette(); false }
         }
+        val estH = items.size * dp(52)
         val plp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END)
             x = if (left) lp.x + size + dp(6) else w - lp.x + dp(6)
-            y = (lp.y - dp(70)).coerceIn(0, (h - dp(260)).coerceAtLeast(0))
+            y = (lp.y + size / 2 - estH / 2).coerceIn(0, (h - estH).coerceAtLeast(0))
         }
         wm.addView(root, plp)
         palette = root; paletteRows = rows; hovered = null
@@ -485,19 +676,18 @@ class OverlayService : Service() {
         palette = null; paletteRows = emptyList(); hovered = null
     }
 
-    // ---------- Aperçu de capture ----------
+    // ================= Aperçu =================
 
     private fun showPreview(bmp: Bitmap, uri: Uri) {
         removePreview()
-        val pw = dp(84); val ph = (pw * bmp.height / bmp.width.toFloat()).toInt().coerceAtMost(dp(180))
+        val pw = dp(84); val ph = (pw * bmp.height / bmp.width.toFloat()).toInt().coerceIn(dp(60), dp(180))
         val img = ImageView(this).apply {
             setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP
-            clipToOutline = true
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.BLACK); setStroke(dp(2), Color.WHITE) }
-            outlineProvider = ViewOutlineProvider.BACKGROUND
+            outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true
             elevation = dp(8).toFloat()
-            setOnClickListener { removePreview(); open(uri, "image/png") }
-            setOnLongClickListener { removePreview(); share(uri, "image/png"); true }
+            setOnClickListener { removePreview(); edit(uri) }
+            setOnLongClickListener { removePreview(); share(uri); true }
         }
         val plp = WindowManager.LayoutParams(pw, ph, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
@@ -505,26 +695,32 @@ class OverlayService : Service() {
         }
         wm.addView(img, plp); preview = img
         img.translationX = -pw.toFloat(); img.animate().translationX(0f).setDuration(180).start()
-        main.postDelayed({ if (preview === img) removePreview() }, 3500)
+        main.postDelayed({ if (preview === img) removePreview() }, 4000)
     }
 
     private fun removePreview() { preview?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; preview = null }
 
-    private fun open(uri: Uri, mime: String) = try {
-        startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: Exception) { toast("Aucune appli pour ouvrir l'image") }
+    private fun edit(uri: Uri) {
+        try {
+            if (Prefs.editor) startActivity(Intent(this, EditorActivity::class.java).setData(uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+            else startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/png")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { toast("Impossible d'ouvrir la capture") }
+    }
 
-    private fun share(uri: Uri, mime: String) = try {
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: Exception) {}
+    private fun share(uri: Uri) {
+        try {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {}
+    }
 
-    // ---------- Divers ----------
+    // ================= Divers =================
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (recorder != null || display == null) return
+        if (encoder != null || display == null) return
         readMetrics()
         val old = reader
         val nr = newReader()
@@ -532,16 +728,21 @@ class OverlayService : Service() {
         display?.resize(w, h, dpi)
         display?.surface = nr.surface
         bg.post { held?.close(); held = null; old?.close() }
-        if (::bubble.isInitialized) snapToEdge()
+        if (::bubble.isInitialized && !parked) snapToEdge()
     }
 
-    private fun toast(m: String) = main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() }
+    private fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }
 
     override fun onDestroy() {
-        if (recorder != null) stopRec()
+        if (encoder != null) stopRec()
+        if (longShots != null) { longShots = null; longBar?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} } }
+        try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         main.removeCallbacksAndMessages(null)
-        hidePalette(); removePreview()
-        if (::bubble.isInitialized) try { wm.removeViewImmediate(bubble) } catch (_: Exception) {}
+        if (::wm.isInitialized) {
+            hidePalette(); removePreview(); hideCamWin()
+            handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
+            if (::bubble.isInitialized) try { wm.removeViewImmediate(bubble) } catch (_: Exception) {}
+        }
         display?.release(); display = null
         val r = reader; reader = null
         bg.post { held?.close(); held = null; r?.close(); bgThread.quitSafely() }
@@ -550,21 +751,21 @@ class OverlayService : Service() {
         super.onDestroy()
     }
 
-    private fun updateNotification() =
-        getSystemService(NotificationManager::class.java).notify(2, notification(recorder != null))
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(2, notification())
+    }
 
-    private fun notification(rec: Boolean): Notification {
+    private fun notification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("bubble", "Pastille", NotificationManager.IMPORTANCE_LOW))
         fun pi(a: String, rc: Int) = PendingIntent.getService(this, rc,
             Intent(this, OverlayService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
+        val st = AppState.overlay.value
         val b = NotificationCompat.Builder(this, "bubble").setSmallIcon(R.drawable.ic_rec).setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-        if (rec) b.setContentTitle(if (AppState.overlay.value.paused) "Enregistrement de l'écran en pause" else "Enregistrement de l'écran")
-            .setUsesChronometer(!AppState.overlay.value.paused)
-            .setWhen(AppState.overlay.value.startedAt).addAction(0, "Arrêter", pi(ACTION_STOP_REC, 3))
-        else b.setContentTitle("Pastille Vigilis active")
-            .setContentText("Toucher : capture · Maintenir : palette")
+        if (encoder != null) b.setContentTitle(if (st.paused) "Enregistrement de l'écran en pause" else "Enregistrement de l'écran")
+            .setUsesChronometer(!st.paused).setWhen(st.startedAt).addAction(0, "Arrêter", pi(ACTION_STOP_REC, 3))
+        else b.setContentTitle("Pastille Vigilis active").setContentText("Toucher : capture · Maintenir : palette")
         return b.addAction(0, "Fermer la pastille", pi(ACTION_STOP, 4)).build()
     }
 }

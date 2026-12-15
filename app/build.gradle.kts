@@ -40,6 +40,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cx")
     implementation("androidx.camera:camera-lifecycle:$cx")
     implementation("androidx.camera:camera-video:$cx")
+    implementation("androidx.camera:camera-view:$cx")
     implementation("androidx.lifecycle:lifecycle-service:2.8.4")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
