@@ -50,6 +50,7 @@ object Prefs {
     var parkOnStart: Boolean get() = b("parkOnStart", true); set(v) = sb("parkOnStart", v)
     var autoPark: Boolean get() = b("autoPark", true); set(v) = sb("autoPark", v)
     var edgeLeft: Boolean get() = b("edgeLeft2", false); set(v) = sb("edgeLeft2", v)
+    var alwaysFull: Boolean get() = b("alwaysFull", false); set(v) = sb("alwaysFull", v)
     var handleVisible: Boolean get() = b("handleVisible", false); set(v) = sb("handleVisible", v)
     var stealth: Boolean get() = b("stealth", true); set(v) = sb("stealth", v)
     var edgeHandle: Boolean get() = b("edgeHandle", true); set(v) = sb("edgeHandle", v)

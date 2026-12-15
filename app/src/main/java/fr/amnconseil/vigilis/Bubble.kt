@@ -79,7 +79,7 @@ internal fun OverlayService.showBubble() {
     bubble.setOnTouchListener { _, e ->
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                wakeOnly = bubble.alpha < 0.9f || System.currentTimeMillis() - shownAt < 600
+                wakeOnly = parked || bubble.alpha < 0.9f || System.currentTimeMillis() - shownAt < 600
                 wake()
                 sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; dragging = false; longFired = false
                 main.postDelayed(longPress, 320)
@@ -90,6 +90,7 @@ internal fun OverlayService.showBubble() {
                 else {
                     if (!dragging && hypot(e.rawX - tx, e.rawY - ty) > slop) {
                         dragging = true; main.removeCallbacks(longPress); hidePalette()
+                        if (parked) { parked = false; bubble.alpha = 1f }
                     }
                     if (dragging) {
                         lp.x = sx + (e.rawX - tx).toInt(); lp.y = sy + (e.rawY - ty).toInt()
@@ -108,6 +109,7 @@ internal fun OverlayService.showBubble() {
                         val off = lp.x < -size / 2 || lp.x > w - size / 2
                         if (off && Prefs.edgeHandle && encoder == null) park() else snapToEdge()
                     }
+                    parked -> unpark()
                     wakeOnly -> { pulse(); Haptics.tick(this) }
                     else -> onTap()
                 }
@@ -148,88 +150,35 @@ internal fun OverlayService.pulse() {
     }.start()
 }
 
+/** Range la pastille : seule sa moitié dépasse du bord, légèrement transparente. */
 internal fun OverlayService.park(silent: Boolean = false) {
-    if (parked) return
+    if (parked || Prefs.alwaysFull) return
     hidePalette()
     parked = true
-    val left = Prefs.edgeLeft
-    bubble.visibility = View.GONE
-    val hw = dp(24); val hh = dp(180)
-    val bar = View(this).apply {
-        background = GradientDrawable().apply {
-            cornerRadius = dp(3).toFloat()
-            setColor(if (Prefs.handleVisible) Color.parseColor("#802AA39C") else Color.TRANSPARENT)
-        }
-    }
-    val frame = FrameLayout(this).apply {
-        addView(bar, FrameLayout.LayoutParams(dp(5), dp(100), Gravity.CENTER_VERTICAL or (if (left) Gravity.START else Gravity.END)))
-    }
-    val hlp = WindowManager.LayoutParams(hw, hh, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT).apply {
-        gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END); x = 0
-        y = (lp.y + size / 2 - hh / 2).coerceIn(0, (h - hh).coerceAtLeast(0))
-    }
-    var tx = 0f; var dragging = false
-    frame.setOnTouchListener { _, e ->
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { tx = e.rawX; dragging = false }
-            MotionEvent.ACTION_MOVE -> {
-                if (!dragging && abs(e.rawX - tx) > dp(12)) { dragging = true; showBubbleAt(e.rawY) }
-                if (dragging) {
-                    lp.x = (e.rawX - size / 2).toInt(); lp.y = (e.rawY - size / 2).toInt()
-                    try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                removeHandle()
-                if (dragging) flyToSide(!Prefs.edgeLeft) else unpark()
-                scheduleFade()
-            }
-        }
-        true
-    }
-    wm.addView(frame, hlp); handle = frame
-    frame.post { frame.systemGestureExclusionRects = listOf(Rect(0, 0, frame.width, frame.height)) }
-    if (!silent) { Haptics.tick(this); toast("Pastille rangée : glissez depuis le bord pour la rappeler") }
+    readMetrics()
+    lp.y = lp.y.coerceIn(0, h - size)
+    slideTo(if (Prefs.edgeLeft) -size / 2 else w - size / 2)
+    bubble.animate().alpha(0.7f).setDuration(250).start()
+    bubble.post { bubble.systemGestureExclusionRects = listOf(Rect(0, 0, bubble.width, bubble.height)) }
+    if (!silent) Haptics.tick(this)
 }
 
 internal fun OverlayService.removeHandle() { handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null }
 
-/** Fait apparaître la pastille sous le doigt (glissé depuis la languette). */
-internal fun OverlayService.showBubbleAt(rawY: Float) {
-    parked = false
-    readMetrics()
-    lp.y = (rawY - size / 2).toInt().coerceIn(0, h - size)
-    lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
-    bubble.alpha = 1f; bubble.visibility = View.VISIBLE
-    try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
-    shownAt = System.currentTimeMillis()
-    wake(); Haptics.tick(this)
-}
-
-/** Envoie la pastille sur un bord (droite = true), à la hauteur actuelle. */
-internal fun OverlayService.flyToSide(right: Boolean) {
-    readMetrics()
-    val target = if (right) w - size - dp(4) else dp(4)
-    lp.y = lp.y.coerceIn(0, h - size)
-    ValueAnimator.ofInt(lp.x, target).apply {
-        duration = 220
+internal fun OverlayService.slideTo(x: Int) {
+    ValueAnimator.ofInt(lp.x, x).apply {
+        duration = 200
         addUpdateListener { lp.x = it.animatedValue as Int; try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {} }
     }.start()
 }
 
+/** Ressort la pastille en entier (sans capturer). */
 internal fun OverlayService.unpark() {
     if (!parked) return
     parked = false
-    removeHandle()
     readMetrics()
-    lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
-    lp.y = lp.y.coerceIn(0, h - size)
-    bubble.alpha = 1f; bubble.visibility = View.VISIBLE
-    try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
-    bubble.translationX = (if (Prefs.edgeLeft) -size else size).toFloat()
-    bubble.animate().translationX(0f).setDuration(160).start()
+    slideTo(if (Prefs.edgeLeft) dp(4) else w - size - dp(4))
+    bubble.animate().cancel(); bubble.alpha = 1f
     shownAt = System.currentTimeMillis()
     wake(); Haptics.tick(this); scheduleFade()
 }

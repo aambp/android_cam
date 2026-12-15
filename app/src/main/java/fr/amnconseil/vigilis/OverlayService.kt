@@ -158,7 +158,7 @@ class OverlayService : LifecycleService() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         readMetrics()
         showBubble()
-        if (Prefs.edgeHandle && Prefs.parkOnStart) park(silent = true)
+        if (Prefs.edgeHandle && Prefs.parkOnStart && !Prefs.alwaysFull) park(silent = true)
         AppState.overlay.value = OverlayState(active = true)
         ContextCompat.registerReceiver(this, powerReceiver,
             IntentFilter().apply { addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED) },
@@ -235,7 +235,7 @@ class OverlayService : LifecycleService() {
         if (!::bubble.isInitialized || capturing || palette != null || parked) return@Runnable
         val st = AppState.overlay.value
         if (st.screenRec || st.countdown > 0 || longShots != null || preview != null) return@Runnable
-        if (Prefs.edgeHandle && Prefs.autoPark) park(silent = true)
+        if (Prefs.edgeHandle && Prefs.autoPark && !Prefs.alwaysFull) park(silent = true)
         else if (Prefs.bubbleFade) bubble.animate().alpha(0.45f).setDuration(400).start()
     }
 
@@ -252,7 +252,7 @@ class OverlayService : LifecycleService() {
         idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
         if (::bubble.isInitialized && !parked) snapToEdge()
-        if (parked) { removeHandle(); parked = false; park(silent = true) }
+        if (parked) { parked = false; park(silent = true) }
     }
 
     internal fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }

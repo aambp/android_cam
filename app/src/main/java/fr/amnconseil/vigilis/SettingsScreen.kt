@@ -158,11 +158,14 @@ fun SettingsScreen(act: ComponentActivity) {
             var handleVis by remember { mutableStateOf(Prefs.handleVisible) }
             CheckRow("Pastille toujours active", "Démarre à l'ouverture de Vigilis", auto) { auto = it; Prefs.bubbleAuto = it; if (it) startBubble(ctx) }
             CheckRow("Démarrer avec le téléphone", "Pastille prête dès l'allumage", boot) { boot = it; Prefs.bubbleBoot = it }
-            CheckRow("Languette de bord", "Pastille rangée, glissez depuis le bord pour la rappeler", edge) { edge = it; Prefs.edgeHandle = it }
-            if (edge) {
-                CheckRow("Rangée au démarrage", "Invisible au lancement, au milieu du bord", parkStart) { parkStart = it; Prefs.parkOnStart = it }
+            var full by remember { mutableStateOf(Prefs.alwaysFull) }
+            CheckRow("Pastille toujours visible en entier", "Ne se range jamais à moitié dans le bord", full) {
+                full = it; Prefs.alwaysFull = it; ctx.toast("Relancez la pastille pour appliquer")
+            }
+            if (!full) CheckRow("Demi-pastille au bord", "Rangée, seule sa moitié dépasse ; touchez-la pour la sortir", edge) { edge = it; Prefs.edgeHandle = it }
+            if (edge && !full) {
+                CheckRow("Rangée au démarrage", "À moitié dans le bord au lancement", parkStart) { parkStart = it; Prefs.parkOnStart = it }
                 CheckRow("Se range toute seule", "Après 5 s sans utilisation", autoPark) { autoPark = it; Prefs.autoPark = it }
-                CheckRow("Languette visible", "Fin trait coloré sur le bord (sinon invisible)", handleVis) { handleVis = it; Prefs.handleVisible = it }
                 ChoiceRow("Bord", listOf("Gauche", "Droite"), if (edgeLeft) 0 else 1) { edgeLeft = it == 0; Prefs.edgeLeft = edgeLeft }
             }
             CheckRow("Son interne", "Son des vidéos et jeux dans l'enregistrement d'écran", internal) {
