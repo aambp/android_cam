@@ -2,7 +2,9 @@ package fr.amnconseil.vigilis
 
 import android.app.Activity
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +22,12 @@ class ProjectionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null)
-            launcher.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
+        if (savedInstanceState == null) {
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            // Toujours « tout l'écran » : en mode « une seule appli », Android signale l'enregistrement à l'appli filmée (TikTok, X…)
+            val i = if (Build.VERSION.SDK_INT >= 34) mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                else mpm.createScreenCaptureIntent()
+            launcher.launch(i)
+        }
     }
 }
