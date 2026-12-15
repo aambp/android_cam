@@ -45,6 +45,7 @@ object Prefs {
     var segmentMin: Int get() = i("segmentMin", 0); set(v) = si("segmentMin", v)
     var bubbleSize: Int get() = i("bubbleSize", 56); set(v) = si("bubbleSize", v)
     var bubbleFade: Boolean get() = b("bubbleFade", true); set(v) = sb("bubbleFade", v)
+    var stealth: Boolean get() = b("stealth", true); set(v) = sb("stealth", v)
     var edgeHandle: Boolean get() = b("edgeHandle", true); set(v) = sb("edgeHandle", v)
     var longShot: Boolean get() = b("longShot", true); set(v) = sb("longShot", v)
     var editor: Boolean get() = b("editor", true); set(v) = sb("editor", v)

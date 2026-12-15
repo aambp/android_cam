@@ -574,6 +574,10 @@ fun SettingsScreen(act: ComponentActivity) {
             val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
                 camOv = ok; Prefs.camOverlay = ok; if (ok) ctx.toast("Relancez la pastille pour appliquer")
             }
+            var stealth by remember { mutableStateOf(Prefs.stealth) }
+            CheckRow("Mode discret", "Les applis (TikTok…) ne détectent pas d'enregistrement quand la pastille est au repos", stealth) {
+                stealth = it; Prefs.stealth = it; ctx.toast("Relancez la pastille pour appliquer")
+            }
             CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
             CheckRow("Éditeur de capture", "Toucher l'aperçu : rogner, annoter, flouter", editor) { editor = it; Prefs.editor = it }
             CheckRow("Languette de bord", "Rangez la pastille, glissez depuis le bord pour la rappeler", edge) { edge = it; Prefs.edgeHandle = it }

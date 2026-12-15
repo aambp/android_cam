@@ -137,6 +137,7 @@ class OverlayService : LifecycleService() {
         reader = newReader()
         display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
+        idleSurface()
         showBubble()
         AppState.overlay.value = OverlayState(active = true)
         ContextCompat.registerReceiver(this, powerReceiver,
@@ -165,8 +166,17 @@ class OverlayService : LifecycleService() {
         if (cb != null) { armed = null; held = null; cb(img) }
     }
 
+    /** Mode discret : hors capture, l'écran n'est pas diffusé (les applis ne voient pas d'enregistrement). */
+    private fun idleSurface() {
+        if (encoder == null) display?.surface = if (Prefs.stealth) null else reader?.surface
+    }
+
     /** Masque les vues, attend que l'écran sans elles soit composé, puis rend un Bitmap (thread bg). */
-    private fun grab(hide: List<View?>, done: (Bitmap?) -> Unit) {
+    private fun grab(hide: List<View?>, done0: (Bitmap?) -> Unit) {
+        val stealth = Prefs.stealth && encoder == null
+        val done: (Bitmap?) -> Unit = { b -> if (stealth) main.post { idleSurface() }; done0(b) }
+        if (stealth) { bg.post { held?.close(); held = null }; display?.surface = reader?.surface }
+        val wait = if (stealth) 350L else 60L
         hide.forEach { it?.alpha = 0f }
         val ch = Choreographer.getInstance()
         ch.postFrameCallback { ch.postFrameCallback {
@@ -175,7 +185,7 @@ class OverlayService : LifecycleService() {
                 armed = cb
                 bg.postDelayed({
                     if (armed === cb) { armed = null; val i = held; held = null; cb(i) }
-                }, 60)
+                }, wait)
             }
         } }
     }
@@ -345,7 +355,7 @@ class OverlayService : LifecycleService() {
             encoder = null
             recPfd?.close(); recPfd = null
             recUri?.let { contentResolver.delete(it, null, null) }; recUri = null
-            display?.resize(w, h, dpi); display?.surface = reader?.surface
+            display?.resize(w, h, dpi); idleSurface()
             setIdleLook(); toast("Impossible d'enregistrer l'écran"); return
         }
         AppState.overlay.value = OverlayState(active = true, screenRec = true, startedAt = System.currentTimeMillis())
@@ -387,8 +397,8 @@ class OverlayService : LifecycleService() {
         main.removeCallbacks(timer)
         val enc = encoder ?: return
         encoder = null
-        display?.surface = reader?.surface
         display?.resize(w, h, dpi)
+        idleSurface()
         hideCamWin()
         AppState.overlay.value = OverlayState(active = true)
         setIdleLook(); Haptics.tick(this, true); pulse(); scheduleFade()
@@ -743,7 +753,7 @@ class OverlayService : LifecycleService() {
         val nr = newReader()
         reader = nr
         display?.resize(w, h, dpi)
-        display?.surface = nr.surface
+        idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
         if (::bubble.isInitialized && !parked) snapToEdge()
     }
