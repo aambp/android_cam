@@ -190,6 +190,16 @@ fun HomeScreen(act: ComponentActivity) {
         if (missing.isEmpty()) startBubble(ctx) else bubblePerms.launch(missing.toTypedArray())
     }
 
+    val pending by AppState.pendingAction.collectAsState()
+    LaunchedEffect(pending) {
+        when (pending) {
+            "fr.amnconseil.vigilis.CAM" -> if (!AppState.cam.value.recording) startCam()
+            "fr.amnconseil.vigilis.BUBBLE" -> if (!AppState.overlay.value.active) toggleBubble(true)
+        }
+        AppState.pendingAction.value = null
+    }
+    val free = remember(cam.recording, now / 30000) { freeBytes() }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
         Header()
