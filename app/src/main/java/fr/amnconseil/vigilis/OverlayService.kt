@@ -543,7 +543,7 @@ class OverlayService : LifecycleService() {
         }
         lp = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = if (Prefs.edgeLeft) w - size - dp(4) else dp(4); y = h / 2 - size / 2 }
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4); y = h / 2 - size / 2 }
 
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
@@ -608,7 +608,7 @@ class OverlayService : LifecycleService() {
 
     private fun snapToEdge() {
         readMetrics()
-        val target = if (lp.x + size / 2 < w / 2) dp(4) else w - size - dp(4)
+        val target = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
         lp.y = lp.y.coerceIn(0, h - size)
         ValueAnimator.ofInt(lp.x, target).apply {
             duration = 180
@@ -700,11 +700,11 @@ class OverlayService : LifecycleService() {
         parked = false
         removeHandle()
         readMetrics()
-        lp.x = if (Prefs.edgeLeft) w - size - dp(4) else dp(4)
+        lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
         lp.y = lp.y.coerceIn(0, h - size)
         bubble.alpha = 1f; bubble.visibility = View.VISIBLE
         try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
-        bubble.translationX = (if (Prefs.edgeLeft) size else -size).toFloat()
+        bubble.translationX = (if (Prefs.edgeLeft) -size else size).toFloat()
         bubble.animate().translationX(0f).setDuration(160).start()
         shownAt = System.currentTimeMillis()
         wake(); Haptics.tick(this); scheduleFade()
