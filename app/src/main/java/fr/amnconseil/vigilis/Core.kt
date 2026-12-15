@@ -52,6 +52,7 @@ object Prefs {
     var edgeLeft: Boolean get() = b("edgeLeft2", false); set(v) = sb("edgeLeft2", v)
     var alwaysFull: Boolean get() = b("alwaysFull", false); set(v) = sb("alwaysFull", v)
     var handleVisible: Boolean get() = b("handleVisible", false); set(v) = sb("handleVisible", v)
+    var stealthMax: Boolean get() = b("stealthMax", false); set(v) = sb("stealthMax", v)
     var stealth: Boolean get() = b("stealth", true); set(v) = sb("stealth", v)
     var edgeHandle: Boolean get() = b("edgeHandle", true); set(v) = sb("edgeHandle", v)
     var longShot: Boolean get() = b("longShot", true); set(v) = sb("longShot", v)

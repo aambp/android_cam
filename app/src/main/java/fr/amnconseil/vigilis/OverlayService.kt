@@ -205,11 +205,17 @@ class OverlayService : LifecycleService() {
         readMetrics()
         reader = newReader()
         display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, main)
-        idleSurface()
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, if (Prefs.stealth) null else reader!!.surface, null, main)
         val next = afterProjection; afterProjection = null
         // laisse disparaître la fenêtre d'autorisation avant d'agir
         if (next != null) main.postDelayed({ next() }, 550)
+    }
+
+    /** Discrétion maximale : libère complètement la capture (l'autorisation sera redemandée). */
+    internal fun releaseProjection() {
+        val p = projection ?: return
+        detachProjection()
+        try { p.stop() } catch (_: Exception) {}
     }
 
     /** Fin de la capture (arrêt depuis la barre système…) : la pastille reste, l'autorisation sera redemandée. */

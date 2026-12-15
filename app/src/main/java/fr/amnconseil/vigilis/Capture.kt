@@ -69,14 +69,23 @@ internal fun OverlayService.idleSurface() {
 /** Masque les vues, attend que l'écran sans elles soit composé, puis rend un Bitmap (thread bg). */
 internal fun OverlayService.grab(hide: List<View?>, done0: (Bitmap?) -> Unit) {
     val stealth = Prefs.stealth && encoder == null
-    val done: (Bitmap?) -> Unit = { b -> if (stealth) main.post { idleSurface() }; done0(b) }
+    val done: (Bitmap?) -> Unit = { b ->
+        if (stealth) main.post {
+            idleSurface()
+            if (Prefs.stealthMax && encoder == null && longShots == null) main.postDelayed({ releaseProjection() }, 300)
+        }
+        done0(b)
+    }
     if (stealth) { bg.post { held?.close(); held = null }; display?.surface = reader?.surface }
     val wait = if (stealth) 350L else 60L
     hide.forEach { it?.alpha = 0f }
     val ch = Choreographer.getInstance()
     ch.postFrameCallback { ch.postFrameCallback {
         bg.post {
-            val cb: (Image?) -> Unit = { img -> done(img?.let { toBitmap(it) }) }
+            val cb: (Image?) -> Unit = { img ->
+                if (stealth) display?.surface = null      // coupe la diffusion dès l'image reçue
+                done(img?.let { toBitmap(it) })
+            }
             armed = cb
             bg.postDelayed({
                 if (armed === cb) { armed = null; val i = held; held = null; cb(i) }
