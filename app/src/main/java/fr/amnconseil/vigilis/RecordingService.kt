@@ -84,7 +84,7 @@ class RecordingService : LifecycleService() {
             if (audio) pending = pending.withAudioEnabled()
             recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
                 if (ev is VideoRecordEvent.Finalize) {
-                    if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_NO_ERROR && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE)
+                    if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE)
                         toast("Enregistrement interrompu (${ev.error})")
                     else toast("Vidéo enregistrée dans Movies/Vigilis")
                     AppState.notifyMedia(); cleanup()
