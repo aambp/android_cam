@@ -67,6 +67,7 @@ class OverlayService : LifecycleService() {
     private var preview: View? = null
     private var handle: View? = null
     private var parked = false
+    private var shownAt = 0L
     private var longBar: View? = null
     private var longShots: MutableList<Bitmap>? = null
     private var longCount: TextView? = null
@@ -542,16 +543,17 @@ class OverlayService : LifecycleService() {
         }
         lp = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = w - size - dp(4); y = h / 3 }
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4); y = h / 2 - size / 2 }
 
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
-        var dragging = false; var longFired = false
+        var dragging = false; var longFired = false; var wakeOnly = false
         val longPress = Runnable { longFired = true; showPalette() }
 
         bubble.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    wakeOnly = bubble.alpha < 0.9f || System.currentTimeMillis() - shownAt < 600
                     wake()
                     sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY; dragging = false; longFired = false
                     main.postDelayed(longPress, 320)
@@ -580,6 +582,7 @@ class OverlayService : LifecycleService() {
                             val off = lp.x < -size / 2 || lp.x > w - size / 2
                             if (off && Prefs.edgeHandle && encoder == null) park() else snapToEdge()
                         }
+                        wakeOnly -> { pulse(); Haptics.tick(this) }
                         else -> onTap()
                     }
                 }
@@ -627,7 +630,7 @@ class OverlayService : LifecycleService() {
         parked = true
         val left = Prefs.edgeLeft
         bubble.visibility = View.GONE
-        val hw = dp(22); val hh = dp(180)
+        val hw = dp(24); val hh = dp(180)
         val bar = View(this).apply {
             background = GradientDrawable().apply {
                 cornerRadius = dp(3).toFloat()
@@ -641,14 +644,24 @@ class OverlayService : LifecycleService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or (if (left) Gravity.START else Gravity.END); x = 0
-            y = h / 2 - hh / 2
+            y = (lp.y + size / 2 - hh / 2).coerceIn(0, (h - hh).coerceAtLeast(0))
         }
-        var tx = 0f
+        var tx = 0f; var dragging = false
         frame.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> tx = e.rawX
-                MotionEvent.ACTION_MOVE -> if ((if (left) e.rawX - tx else tx - e.rawX) > dp(16)) unpark()
-                MotionEvent.ACTION_UP -> unpark()
+                MotionEvent.ACTION_DOWN -> { tx = e.rawX; dragging = false }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging && abs(e.rawX - tx) > dp(12)) { dragging = true; showBubbleAt(e.rawY) }
+                    if (dragging) {
+                        lp.x = (e.rawX - size / 2).toInt(); lp.y = (e.rawY - size / 2).toInt()
+                        try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeHandle()
+                    if (dragging) snapToEdge() else unpark()
+                    scheduleFade()
+                }
             }
             true
         }
@@ -657,17 +670,32 @@ class OverlayService : LifecycleService() {
         if (!silent) { Haptics.tick(this); toast("Pastille rangée : glissez depuis le bord pour la rappeler") }
     }
 
+    private fun removeHandle() { handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null }
+
+    /** Fait apparaître la pastille sous le doigt (glissé depuis la languette). */
+    private fun showBubbleAt(rawY: Float) {
+        parked = false
+        readMetrics()
+        lp.y = (rawY - size / 2).toInt().coerceIn(0, h - size)
+        lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
+        bubble.alpha = 1f; bubble.visibility = View.VISIBLE
+        try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
+        shownAt = System.currentTimeMillis()
+        wake(); Haptics.tick(this)
+    }
+
     private fun unpark() {
         if (!parked) return
         parked = false
-        handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null
+        removeHandle()
         readMetrics()
         lp.x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4)
-        lp.y = h / 2 - size / 2
-        bubble.visibility = View.VISIBLE
+        lp.y = lp.y.coerceIn(0, h - size)
+        bubble.alpha = 1f; bubble.visibility = View.VISIBLE
         try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
         bubble.translationX = (if (Prefs.edgeLeft) -size else size).toFloat()
         bubble.animate().translationX(0f).setDuration(160).start()
+        shownAt = System.currentTimeMillis()
         wake(); Haptics.tick(this); scheduleFade()
     }
 
@@ -811,7 +839,7 @@ class OverlayService : LifecycleService() {
         idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
         if (::bubble.isInitialized && !parked) snapToEdge()
-        if (parked) { handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; handle = null; parked = false; park(silent = true) }
+        if (parked) { removeHandle(); parked = false; park(silent = true) }
     }
 
     private fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }
