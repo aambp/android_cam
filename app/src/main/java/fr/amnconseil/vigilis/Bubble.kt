@@ -96,10 +96,12 @@ internal fun OverlayService.showBubble() {
                     if (!dragging && hypot(e.rawX - tx, e.rawY - ty) > slop) {
                         dragging = true; main.removeCallbacks(longPress); hidePalette()
                         if (parked) { parked = false; bubble.alpha = 1f }
+                        showCloseZone()
                     }
                     if (dragging) {
                         lp.x = sx + (e.rawX - tx).toInt(); lp.y = sy + (e.rawY - ty).toInt()
                         wm.updateViewLayout(bubble, lp)
+                        updateCloseZone()
                     }
                 }
             }
@@ -107,10 +109,12 @@ internal fun OverlayService.showBubble() {
                 main.removeCallbacks(longPress)
                 bubble.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
                 if (!capturing) scheduleFade()
-                if (e.actionMasked == MotionEvent.ACTION_CANCEL) return@setOnTouchListener true
+                if (e.actionMasked == MotionEvent.ACTION_CANCEL) { hideCloseZone(); return@setOnTouchListener true }
                 when {
                     longFired -> hovered?.let { (_, item) -> hidePalette(); item.action() }
+                    overClose -> { hideCloseZone(); Haptics.tick(this, true); stopSelf() }
                     dragging -> {
+                        hideCloseZone()
                         val off = lp.x < -size / 2 || lp.x > w - size / 2
                         if (off && Prefs.edgeHandle && encoder == null) park() else snapToEdge()
                     }
@@ -187,6 +191,54 @@ internal fun OverlayService.unpark() {
     bubble.animate().cancel(); bubble.alpha = 1f
     shownAt = System.currentTimeMillis()
     wake(); Haptics.tick(this); scheduleFade()
+}
+
+/** Cible « X » en bas de l'écran pour fermer la pastille en la déposant dessus (façon Messenger). */
+internal fun OverlayService.showCloseZone() {
+    if (closeZone != null) return
+    overClose = false
+    val s = dp(60)
+    val icon = ImageView(this).apply {
+        setImageResource(R.drawable.ic_close); setColorFilter(Color.WHITE)
+        val pad = dp(15); setPadding(pad, pad, pad, pad)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#B3000000")) }
+    }
+    val container = FrameLayout(this).apply {
+        addView(icon, FrameLayout.LayoutParams(s, s, Gravity.CENTER))
+    }
+    val l = WindowManager.LayoutParams(dp(140), dp(140), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(64) }
+    wm.addView(container, l); closeZone = container; closeIcon = icon
+    container.alpha = 0f; container.translationY = dp(40).toFloat()
+    container.animate().alpha(1f).translationY(0f).setDuration(160).start()
+}
+
+internal fun OverlayService.updateCloseZone() {
+    val icon = closeIcon ?: return
+    val loc = IntArray(2); icon.getLocationOnScreen(loc)
+    val zx = loc[0] + icon.width / 2f; val zy = loc[1] + icon.height / 2f
+    val bx = lp.x + size / 2f; val by = lp.y + size / 2f
+    val over = hypot(bx - zx, by - zy) < dp(80)
+    if (over != overClose) {
+        overClose = over
+        icon.animate().scaleX(if (over) 1.4f else 1f).scaleY(if (over) 1.4f else 1f).setDuration(120).start()
+        if (over) {
+            Haptics.tick(this)
+            // aimante la pastille sur la cible
+            readMetrics()
+            lp.x = (zx - size / 2f).toInt(); lp.y = (zy - size / 2f).toInt()
+            try { wm.updateViewLayout(bubble, lp) } catch (_: Exception) {}
+        }
+    }
+}
+
+internal fun OverlayService.hideCloseZone() {
+    overClose = false
+    val z = closeZone; closeZone = null; closeIcon = null
+    z?.let { v -> v.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(140).withEndAction {
+        try { wm.removeViewImmediate(v) } catch (_: Exception) {} }.start() }
 }
 
 internal fun OverlayService.showPalette() {

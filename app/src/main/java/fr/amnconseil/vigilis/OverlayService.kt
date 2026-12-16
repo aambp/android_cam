@@ -277,6 +277,7 @@ class OverlayService : LifecycleService() {
         if (::wm.isInitialized) {
             hidePalette(); removePreview(); hideCamWin()
             handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
+            closeZone?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }; closeZone = null
             if (::bubble.isInitialized) try { wm.removeViewImmediate(bubble) } catch (_: Exception) {}
         }
         display?.release(); display = null
