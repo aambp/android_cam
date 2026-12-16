@@ -208,7 +208,34 @@ fun SettingsScreen(act: ComponentActivity) {
                 catch (_: Exception) { ctx.toast("Activez d'abord les Options pour les développeurs") }
             }
         }
+Section("Capture sécurisée")
+        GlassCard {
+            var secureDisplay by remember { mutableStateOf(SecurePrefs.display(ctx)) }
+            var secureWarn by remember { mutableStateOf(SecurePrefs.warn(ctx)) }
+            var root by remember { mutableStateOf(Root.cachedTrue) }
+            var module by remember { mutableStateOf(Root.moduleInstalled(ctx)) }
+            LaunchedEffect(Unit) { Root.check { root = it } }
 
+            SwitchRow("Affichage sécurisé (expérimental)",
+                "Marque le display virtuel comme de confiance. Capte certains contenus protégés, reste noir sur le DRM. Relance la capture (arrête un enregistrement en cours).",
+                secureDisplay) {
+                secureDisplay = it; SecurePrefs.setDisplay(ctx, it)
+                ctx.startService(Intent(ctx, OverlayService::class.java).setAction(OverlayService.ACTION_RELEASE))
+            }
+            SwitchRow("Détecter le contenu protégé",
+                "Affiche un avertissement quand l'écran capturé est noir", secureWarn) {
+                secureWarn = it; SecurePrefs.setWarn(ctx, it)
+            }
+            ActionRow(
+                if (module) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                if (module) "Ouvrir Enable Screenshot" else "Installer Enable Screenshot",
+                when {
+                    !root -> "Pas de root : la capture restera noire sur les applis protégées"
+                    module -> "Module installé — vérifiez qu'il est scopé sur Instagram et actif"
+                    else -> "Root détecté — installez le module, puis scopez l'appli cible"
+                }
+            ) { Root.open(ctx) }
+        }
         Section("Système")
         GlassCard {
             ActionRow(Icons.Filled.BatteryChargingFull, "Optimisation batterie",
