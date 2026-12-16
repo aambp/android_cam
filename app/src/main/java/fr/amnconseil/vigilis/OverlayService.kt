@@ -78,6 +78,9 @@ class OverlayService : LifecycleService() {
     internal var handle: View? = null
 
     internal var parked = false
+    internal var closeZone: android.view.View? = null
+    internal var closeIcon: android.view.View? = null
+    internal var overClose = false
 
     internal var shownAt = 0L
 
