@@ -249,16 +249,21 @@ class OverlayService : LifecycleService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (encoder != null || display == null) return
+        if (!::wm.isInitialized) return
         readMetrics()
-        val old = reader
-        val nr = newReader()
-        reader = nr
-        display?.resize(w, h, dpi)
-        idleSurface()
-        bg.post { held?.close(); held = null; old?.close() }
-        if (::bubble.isInitialized && !parked) snapToEdge()
-        if (parked) { parked = false; park(silent = true) }
+        // Recrée le reader à la nouvelle taille seulement si une capture est disponible et hors enregistrement
+        if (display != null && encoder == null) {
+            val old = reader
+            val nr = newReader()
+            reader = nr
+            display?.resize(w, h, dpi)
+            idleSurface()
+            bg.post { held?.close(); held = null; old?.close() }
+        }
+        // Repositionne toujours la pastille pour qu'elle reste visible après rotation / passage en plein écran
+        if (::bubble.isInitialized) {
+            if (parked) { parked = false; park(silent = true) } else snapToEdge()
+        }
     }
 
     internal fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }

@@ -23,6 +23,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.*
+import android.os.Build
 import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.*
@@ -68,8 +69,12 @@ internal fun OverlayService.showBubble() {
         addView(label, FrameLayout.LayoutParams(-1, -1))
     }
     lp = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4); y = h / 2 - size / 2 }
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT).apply {
+        gravity = Gravity.TOP or Gravity.START; x = if (Prefs.edgeLeft) dp(4) else w - size - dp(4); y = h / 2 - size / 2
+        if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    }
 
     val slop = ViewConfiguration.get(this).scaledTouchSlop
     var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
