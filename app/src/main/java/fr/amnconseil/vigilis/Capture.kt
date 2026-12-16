@@ -53,15 +53,7 @@ internal fun OverlayService.newReader(): ImageReader =
     ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
         setOnImageAvailableListener({ r -> onFrame(r) }, bg)
     }
-/*
-internal fun OverlayService.onFrame(r: ImageReader) {
-    val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
-    held?.close(); held = img
-    val cb = armed
-    if (cb != null) { armed = null; held = null; cb(img) }
-}
-*/
-//aam
+
 internal fun OverlayService.onFrame(r: ImageReader) {
     val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
     held?.close(); held = img
@@ -69,6 +61,7 @@ internal fun OverlayService.onFrame(r: ImageReader) {
     if (cb != null) { armed = null; held = null; cb(img); return }
     watchSecure(img)
 }
+
 /** Mode discret : hors capture, l'écran n'est pas diffusé (les applis ne voient pas d'enregistrement). */
 internal fun OverlayService.idleSurface() {
     if (encoder == null) display?.surface = if (Prefs.stealth) null else reader?.surface
@@ -272,7 +265,8 @@ internal fun OverlayService.share(uri: Uri) {
     } catch (_: Exception) {}
 }
 
-//aam
+// ---------- Détection de contenu protégé (FLAG_SECURE) ----------
+
 private const val WATCH_EVERY = 20
 private const val BLACK_MEAN_MAX = 6.0
 private const val BLACK_VAR_MAX = 10.0
