@@ -76,7 +76,8 @@ internal fun OverlayService.startRec() {
         recUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v) ?: throw IllegalStateException()
         recPfd = contentResolver.openFileDescriptor(recUri!!, "rw")
         val bitrate = (rw.toLong() * rh * fps / 8).coerceIn(2_000_000, 20_000_000).toInt()
-        val enc = ScreenEncoder(rw, rh, fps, bitrate, recPfd!!.fileDescriptor, projection, internalAllowed, micAllowed)
+        val enc = ScreenEncoder(rw, rh, fps, bitrate, recPfd!!.fileDescriptor, projection, internalAllowed, micAllowed,
+            onFatal = { main.post { if (encoder != null) { toast("Enregistrement interrompu"); stopRec() } } })
         enc.start()
         encoder = enc
         display?.resize(rw, rh, dpi)
@@ -117,14 +118,14 @@ internal fun OverlayService.togglePause() {
 internal fun OverlayService.stopRec() {
     hidePalette()
     main.removeCallbacks(timer)
-    val enc = encoder ?: return
+    val enc = encoder
     encoder = null
-    display?.resize(w, h, dpi)
-    idleSurface()
+    if (display != null) { display?.resize(w, h, dpi); idleSurface() }
     hideCamWin()
     AppState.overlay.value = OverlayState(active = true)
     setIdleLook(); Haptics.tick(this, true); pulse(); scheduleFade()
     updateNotification()
+    if (enc == null) return   // UI déjà nettoyée, rien à finaliser
     val pfd = recPfd; val uri = recUri
     recPfd = null; recUri = null
     Thread {

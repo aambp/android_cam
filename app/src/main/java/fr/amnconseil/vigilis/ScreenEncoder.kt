@@ -15,7 +15,8 @@ import java.nio.ByteOrder
  */
 class ScreenEncoder(
     w: Int, h: Int, fps: Int, bitrate: Int, fd: FileDescriptor,
-    projection: MediaProjection?, internal: Boolean, mic: Boolean
+    projection: MediaProjection?, internal: Boolean, mic: Boolean,
+    private val onFatal: () -> Unit = {}
 ) {
     private val venc: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     val surface: Surface
@@ -30,6 +31,8 @@ class ScreenEncoder(
     private var lastV = -1L; private var lastA = -1L
     @Volatile private var running = true
     @Volatile var paused = false; private set
+    @Volatile private var fatalFired = false
+    private fun fatal() { if (!fatalFired) { fatalFired = true; try { onFatal() } catch (_: Exception) {} } }
     @Volatile private var pausedTotalUs = 0L
     private var pauseStartUs = 0L
     private val threads = mutableListOf<Thread>()
@@ -144,7 +147,7 @@ class ScreenEncoder(
                     // attend l'EOS
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { fatal() }
     }
 
     private fun audioLoop() {
@@ -193,7 +196,7 @@ class ScreenEncoder(
                     } else break
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { fatal() }
     }
 
     /** Bloquant (≤ 3 s). Retourne true si une vidéo exploitable a été écrite. */

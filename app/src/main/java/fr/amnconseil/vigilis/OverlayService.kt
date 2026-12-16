@@ -146,7 +146,7 @@ class OverlayService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            ACTION_STOP_REC -> { if (encoder != null) stopRec(); return START_NOT_STICKY }
+            ACTION_STOP_REC -> { if (encoder != null || AppState.overlay.value.screenRec) stopRec(); return START_NOT_STICKY }
             ACTION_CAM -> { if (!AppState.cam.value.recording) RecordingService.start(this); return START_NOT_STICKY }
             ACTION_PROJECTION -> { if (started) attachProjection(intent); return START_NOT_STICKY }
             ACTION_PROJECTION_DENIED -> { afterProjection = null; return START_NOT_STICKY }
@@ -220,7 +220,7 @@ class OverlayService : LifecycleService() {
 
     /** Fin de la capture (arrêt depuis la barre système…) : la pastille reste, l'autorisation sera redemandée. */
     internal fun detachProjection() {
-        if (encoder != null) stopRec()
+        if (encoder != null || AppState.overlay.value.screenRec) stopRec()
         display?.release(); display = null
         val r = reader; reader = null
         bg.post { held?.close(); held = null; r?.close() }

@@ -134,6 +134,7 @@ internal fun OverlayService.onTap() {
         palette != null -> hidePalette()
         st.countdown > 0 -> {}
         encoder != null && st.paused -> togglePause()
+        st.screenRec -> stopRec()
         encoder != null -> stopRec()
         else -> screenshot()
     }
