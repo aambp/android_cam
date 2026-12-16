@@ -184,6 +184,9 @@ fun HomeScreen(act: ComponentActivity) {
                     BlinkDot()
                     Spacer(Modifier.width(10.dp))
                     Text(if (ov.paused) "Écran en pause : ${fmtDuration(ov.elapsed(now))}" else "Écran : ${fmtDuration(ov.elapsed(now))}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { ctx.startService(Intent(ctx, OverlayService::class.java).setAction(OverlayService.ACTION_PAUSE)) }) {
+                        Text(if (ov.paused) "Reprendre" else "Pause", color = Accent)
+                    }
                     TextButton(onClick = { ctx.startService(Intent(ctx, OverlayService::class.java).setAction(OverlayService.ACTION_STOP_REC)) }) {
                         Text("Arrêter", color = Color.White)
                     }

@@ -46,6 +46,7 @@ class OverlayService : LifecycleService() {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"; const val ACTION_CAM = "cam"
         const val ACTION_PROJECTION = "projection"; const val ACTION_PROJECTION_DENIED = "projection_denied"
+        const val ACTION_PAUSE = "pause"
         internal val NAVY = Color.parseColor("#E615254A")
         internal val TEAL = Color.parseColor("#2AA39C")
         internal val RED = Color.parseColor("#E53935")
@@ -150,6 +151,7 @@ class OverlayService : LifecycleService() {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_STOP_REC -> { if (encoder != null || AppState.overlay.value.screenRec) stopRec(); return START_NOT_STICKY }
+            ACTION_PAUSE -> { if (encoder != null) togglePause(); return START_NOT_STICKY }
             ACTION_CAM -> { if (!AppState.cam.value.recording) RecordingService.start(this); return START_NOT_STICKY }
             ACTION_PROJECTION -> { if (started) attachProjection(intent); return START_NOT_STICKY }
             ACTION_PROJECTION_DENIED -> { afterProjection = null; return START_NOT_STICKY }
@@ -304,7 +306,9 @@ class OverlayService : LifecycleService() {
         val b = NotificationCompat.Builder(this, "bubble").setSmallIcon(R.drawable.ic_rec).setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
         if (encoder != null) b.setContentTitle(if (st.paused) "Enregistrement de l'écran en pause" else "Enregistrement de l'écran")
-            .setUsesChronometer(!st.paused).setWhen(st.startedAt).addAction(0, "Arrêter", pi(ACTION_STOP_REC, 3))
+            .setUsesChronometer(!st.paused).setWhen(st.startedAt)
+            .addAction(0, if (st.paused) "Reprendre" else "Pause", pi(ACTION_PAUSE, 5))
+            .addAction(0, "Arrêter", pi(ACTION_STOP_REC, 3))
         else b.setContentTitle("Pastille Vigilis active").setContentText("Toucher : capture · Maintenir : palette")
         return b.addAction(0, "Fermer la pastille", pi(ACTION_STOP, 4)).build()
     }
