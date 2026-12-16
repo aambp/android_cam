@@ -13,7 +13,6 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
-import android.view.Surface
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -97,7 +96,6 @@ class OverlayService : LifecycleService() {
     internal var display: VirtualDisplay? = null
 
     internal var reader: ImageReader? = null
-    internal var keepReader: ImageReader? = null
 
     internal var encoder: ScreenEncoder? = null
 
@@ -207,7 +205,7 @@ class OverlayService : LifecycleService() {
         readMetrics()
         reader = newReader()
         display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, idleTargetSurface(), null, main)
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, if (Prefs.stealth) null else reader!!.surface, null, main)
         val next = afterProjection; afterProjection = null
         // laisse disparaître la fenêtre d'autorisation avant d'agir
         if (next != null) main.postDelayed({ next() }, 550)
@@ -230,12 +228,6 @@ class OverlayService : LifecycleService() {
         if (started) startFg(false)
     }
 
-    /** Surface du display au repos : écran réel (hors discret), minuscule 1x1 (discret + garder l'autorisation), ou aucune. */
-    internal fun idleTargetSurface(): Surface? = when {
-        !Prefs.stealth -> reader?.surface
-        Prefs.keepAuth -> { if (keepReader == null) keepReader = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 1); keepReader!!.surface }
-        else -> null
-    }
 
     internal val timer = object : Runnable {
         override fun run() {
@@ -261,7 +253,7 @@ class OverlayService : LifecycleService() {
         if (!::wm.isInitialized) return
         readMetrics()
         // Recrée le reader à la nouvelle taille seulement si une capture est disponible et hors enregistrement
-        if (display != null && encoder == null) {
+        if (display != null && encoder == null && !capturing) {
             val old = reader
             val nr = newReader()
             reader = nr
@@ -289,8 +281,7 @@ class OverlayService : LifecycleService() {
         }
         display?.release(); display = null
         val r = reader; reader = null
-        val kr = keepReader; keepReader = null
-        bg.post { held?.close(); held = null; r?.close(); kr?.close(); bgThread.quitSafely() }
+        bg.post { held?.close(); held = null; r?.close(); bgThread.quitSafely() }
         projection?.stop(); projection = null
         AppState.overlay.value = OverlayState()
         super.onDestroy()

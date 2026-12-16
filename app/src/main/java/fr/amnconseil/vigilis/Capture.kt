@@ -63,7 +63,7 @@ internal fun OverlayService.onFrame(r: ImageReader) {
 
 /** Mode discret : hors capture, l'écran n'est pas diffusé (les applis ne voient pas d'enregistrement). */
 internal fun OverlayService.idleSurface() {
-    if (encoder == null) display?.surface = idleTargetSurface()
+    if (encoder == null) display?.surface = if (Prefs.stealth) null else reader?.surface
 }
 
 /** Masque les vues, attend que l'écran sans elles soit composé, puis rend un Bitmap (thread bg). */
