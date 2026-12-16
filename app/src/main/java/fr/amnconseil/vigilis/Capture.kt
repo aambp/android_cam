@@ -53,14 +53,22 @@ internal fun OverlayService.newReader(): ImageReader =
     ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3).apply {
         setOnImageAvailableListener({ r -> onFrame(r) }, bg)
     }
-
+/*
 internal fun OverlayService.onFrame(r: ImageReader) {
     val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
     held?.close(); held = img
     val cb = armed
     if (cb != null) { armed = null; held = null; cb(img) }
 }
-
+*/
+//aam
+internal fun OverlayService.onFrame(r: ImageReader) {
+    val img = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return
+    held?.close(); held = img
+    val cb = armed
+    if (cb != null) { armed = null; held = null; cb(img); return }
+    watchSecure(img)
+}
 /** Mode discret : hors capture, l'écran n'est pas diffusé (les applis ne voient pas d'enregistrement). */
 internal fun OverlayService.idleSurface() {
     if (encoder == null) display?.surface = if (Prefs.stealth) null else reader?.surface
@@ -261,4 +269,90 @@ internal fun OverlayService.share(uri: Uri) {
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Partager").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: Exception) {}
+}
+
+//aam
+private const val WATCH_EVERY = 20
+private const val BLACK_MEAN_MAX = 6.0
+private const val BLACK_VAR_MAX = 10.0
+
+/** Vrai si la bande centrale est uniformément noire : signature d'une couche protégée. */
+internal fun isSecureBlack(img: Image): Boolean {
+    val p = img.planes[0] ?: return false
+    val buf = p.buffer
+    val rowStride = p.rowStride
+    val px = p.pixelStride.coerceAtLeast(1)
+    val x0 = img.width / 6; val x1 = img.width * 5 / 6
+    val y0 = img.height / 5; val y1 = img.height * 4 / 5
+    var sum = 0L; var sumSq = 0L; var n = 0
+    var y = y0
+    while (y < y1) {
+        val row = y * rowStride
+        var x = x0
+        while (x < x1) {
+            val i = row + x * px
+            if (i + 2 < buf.limit()) {
+                val r = buf.get(i).toInt() and 0xFF
+                val g = buf.get(i + 1).toInt() and 0xFF
+                val b = buf.get(i + 2).toInt() and 0xFF
+                val l = (r * 77 + g * 151 + b * 28) shr 8
+                sum += l; sumSq += (l * l).toLong(); n++
+            }
+            x += 20
+        }
+        y += 20
+    }
+    if (n < 128) return false
+    val mean = sum.toDouble() / n
+    val variance = sumSq.toDouble() / n - mean * mean
+    return mean <= BLACK_MEAN_MAX && variance <= BLACK_VAR_MAX
+}
+
+internal fun OverlayService.watchSecure(img: Image) {
+    if (!SecurePrefs.warn(this)) return
+    if (++frameTick % WATCH_EVERY != 0) return
+    if (isSecureBlack(img)) blackHits++ else blackHits = (blackHits - 1).coerceAtLeast(0)
+    val blocked = blackHits >= 3
+    if (blocked == secureBlocked) return
+    secureBlocked = blocked
+    main.post { if (blocked) showSecureHint() else hideSecureHint() }
+}
+
+internal fun OverlayService.showSecureHint() {
+    val now = SystemClock.elapsedRealtime()
+    if (secureHint != null || now - lastHintAt < 25_000) return
+    lastHintAt = now
+    val tv = TextView(this).apply {
+        text = if (Root.cachedTrue) "Contenu protégé : module actif ?" else "Contenu protégé — activez le module root"
+        setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(NAVY) }
+        setOnClickListener { openSecureSettings() }
+    }
+    val l = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(48)
+    }
+    runCatching { wm.addView(tv, l); secureHint = tv }
+    main.postDelayed({ hideSecureHint() }, 4000)
+}
+
+internal fun OverlayService.hideSecureHint() {
+    secureHint?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
+    secureHint = null
+}
+
+internal fun isBlank(b: Bitmap): Boolean {
+    val stepX = (b.width / 24).coerceAtLeast(1); val stepY = (b.height / 24).coerceAtLeast(1)
+    var sum = 0L; var n = 0
+    var y = b.height / 5
+    while (y < b.height * 4 / 5) {
+        var x = b.width / 6
+        while (x < b.width * 5 / 6) {
+            val c = b.getPixel(x, y)
+            sum += (((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 151 + (c and 0xFF) * 28) shr 8).toLong()
+            n++; x += stepX
+        }
+        y += stepY
+    }
+    return n > 0 && sum / n <= BLACK_MEAN_MAX.toLong()
 }
