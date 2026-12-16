@@ -120,6 +120,7 @@ internal fun OverlayService.screenshot() {
     grab(listOf(bubble, camWin)) { bmp ->
         main.post { restoreViews(); if (bmp != null) pulse() }
         if (bmp == null) { toast("Capture indisponible, réessayez"); return@grab }
+        if (SecurePrefs.warn(this) && isBlank(bmp)) toast("Écran protégé : capture probablement noire")
         deliver(bmp)
     }
 }
