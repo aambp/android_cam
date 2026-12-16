@@ -46,7 +46,6 @@ class OverlayService : LifecycleService() {
         const val EXTRA_CODE = "code"; const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"; const val ACTION_STOP_REC = "stoprec"; const val ACTION_CAM = "cam"
         const val ACTION_PROJECTION = "projection"; const val ACTION_PROJECTION_DENIED = "projection_denied"
-        // ajout aam 
         const val ACTION_RELEASE = "release"
         internal val NAVY = Color.parseColor("#E615254A")
         internal val TEAL = Color.parseColor("#2AA39C")
@@ -124,6 +123,7 @@ class OverlayService : LifecycleService() {
     internal var armed: ((Image?) -> Unit)? = null
 
     internal var capturing = false
+
     /** Détection de contenu protégé (FLAG_SECURE) sur les frames capturées. */
     @Volatile internal var secureBlocked = false
     internal var blackHits = 0
@@ -164,6 +164,7 @@ class OverlayService : LifecycleService() {
         if (!android.provider.Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
         if (!startFg(false)) { stopSelf(); return START_NOT_STICKY }
         started = true
+        Root.check { }
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         readMetrics()
         showBubble()
@@ -211,20 +212,11 @@ class OverlayService : LifecycleService() {
         projection!!.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { main.post { detachProjection() } }
         }, main)
-     /*   readMetrics()
-        reader = newReader()
-        display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, if (Prefs.stealth) null else reader!!.surface, null, main)
-        val next = afterProjection; afterProjection = null
-        // laisse disparaître la fenêtre d'autorisation avant d'agir
-        if (next != null) main.postDelayed({ next() }, 550)
-    }*/
-    // aam 
-    readMetrics()
+        readMetrics()
         reader = newReader()
         val surf = if (Prefs.stealth) null else reader!!.surface
         var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
-        if (Prefs.secureDisplay) flags = flags or DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE
+        if (SecurePrefs.display(this)) flags = flags or DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE
         display = try {
             projection!!.createVirtualDisplay("vigilis", w, h, dpi, flags, surf, null, main)
         } catch (e: Exception) {
@@ -245,6 +237,9 @@ class OverlayService : LifecycleService() {
             return
         }
         val next = afterProjection; afterProjection = null
+        // laisse disparaître la fenêtre d'autorisation avant d'agir
+        if (next != null) main.postDelayed({ next() }, 550)
+    }
 
     /** Discrétion maximale : libère complètement la capture (l'autorisation sera redemandée). */
     internal fun releaseProjection() {
@@ -252,18 +247,8 @@ class OverlayService : LifecycleService() {
         detachProjection()
         try { p.stop() } catch (_: Exception) {}
     }
-/*
+
     /** Fin de la capture (arrêt depuis la barre système…) : la pastille reste, l'autorisation sera redemandée. */
-    internal fun detachProjection() {
-        if (encoder != null) stopRec()
-        display?.release(); display = null
-        val r = reader; reader = null
-        bg.post { held?.close(); held = null; r?.close() }
-        projection = null
-        if (started) startFg(false)
-    }
-    */
-    //aam
     internal fun detachProjection() {
         if (encoder != null) stopRec()
         display?.release(); display = null
@@ -300,8 +285,6 @@ class OverlayService : LifecycleService() {
         val old = reader
         val nr = newReader()
         reader = nr
-       // display?.resize(w, h, dpi)
-        //Aam
         runCatching { display?.resize(w, h, dpi) }
         idleSurface()
         bg.post { held?.close(); held = null; old?.close() }
@@ -310,15 +293,16 @@ class OverlayService : LifecycleService() {
     }
 
     internal fun toast(m: String) { main.post { Toast.makeText(this, m, Toast.LENGTH_SHORT).show() } }
-    //aam
+
     internal fun openSecureSettings() = Root.open(this)
+
     override fun onDestroy() {
         if (encoder != null) stopRec()
         if (longShots != null) { longShots = null; longBar?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} } }
         try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
         main.removeCallbacksAndMessages(null)
         if (::wm.isInitialized) {
-            hidePalette(); removePreview(); hideCamWin();hideSecureHint()
+            hidePalette(); removePreview(); hideCamWin(); hideSecureHint()
             handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
             if (::bubble.isInitialized) try { wm.removeViewImmediate(bubble) } catch (_: Exception) {}
         }
