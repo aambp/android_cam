@@ -13,6 +13,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
+import android.view.Surface
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -96,6 +97,7 @@ class OverlayService : LifecycleService() {
     internal var display: VirtualDisplay? = null
 
     internal var reader: ImageReader? = null
+    internal var keepReader: ImageReader? = null
 
     internal var encoder: ScreenEncoder? = null
 
@@ -205,7 +207,7 @@ class OverlayService : LifecycleService() {
         readMetrics()
         reader = newReader()
         display = projection!!.createVirtualDisplay("vigilis", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, if (Prefs.stealth) null else reader!!.surface, null, main)
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, idleTargetSurface(), null, main)
         val next = afterProjection; afterProjection = null
         // laisse disparaître la fenêtre d'autorisation avant d'agir
         if (next != null) main.postDelayed({ next() }, 550)
@@ -226,6 +228,13 @@ class OverlayService : LifecycleService() {
         bg.post { held?.close(); held = null; r?.close() }
         projection = null
         if (started) startFg(false)
+    }
+
+    /** Surface du display au repos : écran réel (hors discret), minuscule 1x1 (discret + garder l'autorisation), ou aucune. */
+    internal fun idleTargetSurface(): Surface? = when {
+        !Prefs.stealth -> reader?.surface
+        Prefs.keepAuth -> { if (keepReader == null) keepReader = ImageReader.newInstance(1, 1, PixelFormat.RGBA_8888, 1); keepReader!!.surface }
+        else -> null
     }
 
     internal val timer = object : Runnable {
@@ -280,7 +289,8 @@ class OverlayService : LifecycleService() {
         }
         display?.release(); display = null
         val r = reader; reader = null
-        bg.post { held?.close(); held = null; r?.close(); bgThread.quitSafely() }
+        val kr = keepReader; keepReader = null
+        bg.post { held?.close(); held = null; r?.close(); kr?.close(); bgThread.quitSafely() }
         projection?.stop(); projection = null
         AppState.overlay.value = OverlayState()
         super.onDestroy()

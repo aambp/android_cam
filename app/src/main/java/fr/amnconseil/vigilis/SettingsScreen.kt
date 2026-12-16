@@ -148,8 +148,12 @@ fun SettingsScreen(act: ComponentActivity) {
             CheckRow("Mode discret", "Les applis (TikTok…) ne détectent pas d'enregistrement quand la pastille est au repos", stealth) {
                 stealth = it; Prefs.stealth = it; ctx.toast("Relancez la pastille pour appliquer")
             }
+            var keepAuth by remember { mutableStateOf(Prefs.keepAuth) }
+            if (stealth) CheckRow("Garder l'autorisation", "Une seule demande par session au lieu d'une à chaque capture. En échange, certaines applis pourront de nouveau détecter l'enregistrement. Relancez la pastille.", keepAuth) {
+                keepAuth = it; Prefs.keepAuth = it; ctx.toast("Relancez la pastille pour appliquer")
+            }
             var stealthMax by remember { mutableStateOf(Prefs.stealthMax) }
-            if (stealth) CheckRow("Discrétion maximale", "Coupe totalement la capture après chaque prise (Android redemande l'autorisation)", stealthMax) {
+            if (stealth && !keepAuth) CheckRow("Discrétion maximale", "Coupe totalement la capture après chaque prise (Android redemande l'autorisation)", stealthMax) {
                 stealthMax = it; Prefs.stealthMax = it
             }
             CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
