@@ -145,8 +145,26 @@ fun SettingsScreen(act: ComponentActivity) {
                 camOv = ok; Prefs.camOverlay = ok; if (ok) ctx.toast("Relancez la pastille pour appliquer")
             }
             var stealth by remember { mutableStateOf(Prefs.stealth) }
-            CheckRow("Mode discret", "Les applis (TikTok…) ne détectent rien tant que tu ne captures pas. En échange, Android redemande l'autorisation à chaque capture.", stealth) {
+            CheckRow("Mode discret", "Les applis (TikTok…) ne détectent rien tant que tu ne captures pas.", stealth) {
                 stealth = it; Prefs.stealth = it; ctx.toast("Relancez la pastille pour appliquer")
+            }
+            var perApp by remember { mutableStateOf(Prefs.perAppDiscreet) }
+            var keys by remember { mutableStateOf(Prefs.discreetKeys) }
+            var usageOk by remember { mutableStateOf(AppWatch.hasPermission(ctx)) }
+            OnResume { usageOk = AppWatch.hasPermission(ctx) }
+            if (stealth) CheckRow("Discret seulement sur certaines applis",
+                "Ailleurs, une seule autorisation par session (pas de redemande). Sur les applis cochées, fermeture après chaque capture.", perApp) {
+                perApp = it; Prefs.perAppDiscreet = it
+                if (it && !AppWatch.hasPermission(ctx)) AppWatch.openSettings(ctx)
+            }
+            if (stealth && perApp) {
+                if (!usageOk) ActionRow(Icons.Filled.Warning, "Autoriser l'accès aux données d'utilisation",
+                    "Nécessaire pour reconnaître l'appli au premier plan") { AppWatch.openSettings(ctx) }
+                listOf("tiktok" to "TikTok", "snapchat" to "Snapchat", "instagram" to "Instagram", "x" to "X (Twitter)").forEach { (k, label) ->
+                    CheckRow(label, "", k in keys) {
+                        keys = if (it) keys + k else keys - k; Prefs.discreetKeys = keys
+                    }
+                }
             }
             CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
             CheckRow("Éditeur de capture", "Toucher l'aperçu : rogner, annoter, flouter", editor) { editor = it; Prefs.editor = it }

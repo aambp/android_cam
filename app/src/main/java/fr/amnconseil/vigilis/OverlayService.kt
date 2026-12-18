@@ -219,6 +219,7 @@ class OverlayService : LifecycleService() {
     /** Discrétion maximale : libère complètement la capture (l'autorisation sera redemandée). */
     internal fun releaseProjection() {
         val p = projection ?: return
+        main.removeCallbacks(sessionPoll)
         detachProjection()
         try { p.stop() } catch (_: Exception) {}
     }
@@ -234,11 +235,23 @@ class OverlayService : LifecycleService() {
     }
 
 
-    /** Chien de garde : en mode discret, ferme la session de capture dès que la pastille est inactive. */
-    internal val releaseWatchdog = Runnable {
-        if (Prefs.stealth && projection != null && !capturing && encoder == null && longShots == null) releaseProjection()
+    /** Faut-il fermer la session maintenant ? Oui en mode discret, et si ciblé, seulement sur une appli sensible. */
+    internal fun discreetNow(): Boolean {
+        if (!Prefs.stealth) return false
+        if (!Prefs.perAppDiscreet) return true
+        if (!AppWatch.hasPermission(this)) return true          // sans permission : discret partout (sûr)
+        return AppWatch.current(this) in Prefs.discreetPkgs()
     }
-    internal fun armRelease() { main.removeCallbacks(releaseWatchdog); if (Prefs.stealth) main.postDelayed(releaseWatchdog, 500) }
+
+    /** Surveille l'appli au premier plan tant qu'une session est ouverte, et la ferme dès que la discrétion l'exige. */
+    internal val sessionPoll = object : Runnable {
+        override fun run() {
+            if (projection == null) return
+            if (!capturing && encoder == null && longShots == null && discreetNow()) { releaseProjection(); return }
+            main.postDelayed(this, 700)
+        }
+    }
+    internal fun startSessionPoll() { main.removeCallbacks(sessionPoll); if (Prefs.stealth) main.postDelayed(sessionPoll, 400) }
 
     internal val timer = object : Runnable {
         override fun run() {
@@ -284,7 +297,7 @@ class OverlayService : LifecycleService() {
         if (encoder != null) stopRec()
         if (longShots != null) { longShots = null; longBar?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} } }
         try { unregisterReceiver(powerReceiver) } catch (_: Exception) {}
-        main.removeCallbacksAndMessages(null)
+        main.removeCallbacks(sessionPoll); main.removeCallbacksAndMessages(null)
         if (::wm.isInitialized) {
             hidePalette(); removePreview(); hideCamWin()
             handle?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }

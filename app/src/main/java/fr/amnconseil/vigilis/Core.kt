@@ -54,6 +54,11 @@ object Prefs {
     var handleVisible: Boolean get() = b("handleVisible", false); set(v) = sb("handleVisible", v)
     var stealthMax: Boolean get() = b("stealthMax", false); set(v) = sb("stealthMax", v)
     var stealth: Boolean get() = b("stealth", true); set(v) = sb("stealth", v)
+    var perAppDiscreet: Boolean get() = b("perApp", false); set(v) = sb("perApp", v)
+    private val defaultKeys = setOf("tiktok", "snapchat")
+    var discreetKeys: Set<String> get() = sp.getStringSet("discreetKeys", defaultKeys) ?: defaultKeys
+        set(v) = sp.edit().putStringSet("discreetKeys", v).apply()
+    fun discreetPkgs(): Set<String> = discreetKeys.flatMap { AppWatch.PKGS[it] ?: emptyList() }.toSet()
     var edgeHandle: Boolean get() = b("edgeHandle", true); set(v) = sb("edgeHandle", v)
     var longShot: Boolean get() = b("longShot", true); set(v) = sb("longShot", v)
     var editor: Boolean get() = b("editor", true); set(v) = sb("editor", v)
@@ -116,4 +121,43 @@ object Media {
 fun startBubble(c: android.content.Context) {
     if (!android.provider.Settings.canDrawOverlays(c) || AppState.overlay.value.active) return
     try { androidx.core.content.ContextCompat.startForegroundService(c, android.content.Intent(c, OverlayService::class.java)) } catch (_: Exception) {}
+}
+
+object AppWatch {
+    val PKGS = mapOf(
+        "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        "instagram" to listOf("com.instagram.android"),
+        "snapchat" to listOf("com.snapchat.android"),
+        "x" to listOf("com.twitter.android", "com.x.android")
+    )
+    private var cachedPkg: String? = null
+    private var cachedAt = 0L
+
+    fun hasPermission(c: android.content.Context): Boolean = try {
+        val ops = c.getSystemService(android.app.AppOpsManager::class.java)
+        val mode = if (android.os.Build.VERSION.SDK_INT >= 29)
+            ops.unsafeCheckOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), c.packageName)
+        else @Suppress("DEPRECATION") ops.checkOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), c.packageName)
+        mode == android.app.AppOpsManager.MODE_ALLOWED
+    } catch (e: Exception) { false }
+
+    fun current(c: android.content.Context): String? {
+        val now = System.currentTimeMillis()
+        if (now - cachedAt < 800) return cachedPkg
+        cachedAt = now
+        cachedPkg = try {
+            val usm = c.getSystemService(android.content.Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+            val ev = usm.queryEvents(now - 10_000, now)
+            var pkg: String? = null
+            val e = android.app.usage.UsageEvents.Event()
+            while (ev.hasNextEvent()) { ev.getNextEvent(e); if (e.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) pkg = e.packageName }
+            pkg
+        } catch (e: Exception) { null }
+        return cachedPkg
+    }
+
+    fun openSettings(c: android.content.Context) = try {
+        c.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {}
 }
