@@ -138,7 +138,6 @@ internal fun OverlayService.stopRec() {
         AppState.notifyMedia()
         toast(if (ok) "Vidéo de l'écran enregistrée" else "Enregistrement trop court")
     }.start()
-    if (Prefs.stealth) main.postDelayed({ if (encoder == null) releaseProjection() }, 500)
 }
 
 internal fun OverlayService.showCamWin() {

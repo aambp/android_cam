@@ -234,6 +234,12 @@ class OverlayService : LifecycleService() {
     }
 
 
+    /** Chien de garde : en mode discret, ferme la session de capture dès que la pastille est inactive. */
+    internal val releaseWatchdog = Runnable {
+        if (Prefs.stealth && projection != null && !capturing && encoder == null && longShots == null) releaseProjection()
+    }
+    internal fun armRelease() { main.removeCallbacks(releaseWatchdog); if (Prefs.stealth) main.postDelayed(releaseWatchdog, 500) }
+
     internal val timer = object : Runnable {
         override fun run() {
             val st = AppState.overlay.value

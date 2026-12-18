@@ -63,7 +63,7 @@ internal fun OverlayService.onFrame(r: ImageReader) {
 
 /** Mode discret : hors capture, l'écran n'est pas diffusé (les applis ne voient pas d'enregistrement). */
 internal fun OverlayService.idleSurface() {
-    if (encoder == null) display?.surface = if (Prefs.stealth) null else reader?.surface
+    if (encoder == null) { display?.surface = if (Prefs.stealth) null else reader?.surface; armRelease() }
 }
 
 /** Masque les vues, attend que l'écran sans elles soit composé, puis rend un Bitmap (thread bg). */
@@ -72,7 +72,7 @@ internal fun OverlayService.grab(hide: List<View?>, done0: (Bitmap?) -> Unit) {
     val done: (Bitmap?) -> Unit = { b ->
         if (stealth) main.post {
             idleSurface()
-            if (encoder == null && longShots == null) main.postDelayed({ releaseProjection() }, 300)
+
         }
         done0(b)
     }
