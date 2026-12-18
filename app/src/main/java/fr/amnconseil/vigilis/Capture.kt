@@ -72,7 +72,7 @@ internal fun OverlayService.grab(hide: List<View?>, done0: (Bitmap?) -> Unit) {
     val done: (Bitmap?) -> Unit = { b ->
         if (stealth) main.post {
             idleSurface()
-            if (Prefs.stealthMax && encoder == null && longShots == null) main.postDelayed({ releaseProjection() }, 300)
+            if (encoder == null && longShots == null) main.postDelayed({ releaseProjection() }, 300)
         }
         done0(b)
     }

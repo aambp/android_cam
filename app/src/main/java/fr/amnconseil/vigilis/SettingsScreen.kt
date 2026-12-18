@@ -145,12 +145,8 @@ fun SettingsScreen(act: ComponentActivity) {
                 camOv = ok; Prefs.camOverlay = ok; if (ok) ctx.toast("Relancez la pastille pour appliquer")
             }
             var stealth by remember { mutableStateOf(Prefs.stealth) }
-            CheckRow("Mode discret", "Les applis (TikTok…) ne détectent pas d'enregistrement quand la pastille est au repos", stealth) {
+            CheckRow("Mode discret", "Les applis (TikTok…) ne détectent rien tant que tu ne captures pas. En échange, Android redemande l'autorisation à chaque capture.", stealth) {
                 stealth = it; Prefs.stealth = it; ctx.toast("Relancez la pastille pour appliquer")
-            }
-            var stealthMax by remember { mutableStateOf(Prefs.stealthMax) }
-            if (stealth) CheckRow("Discrétion maximale", "Coupe totalement la capture après chaque prise (Android redemande l'autorisation)", stealthMax) {
-                stealthMax = it; Prefs.stealthMax = it
             }
             CheckRow("Capture longue", "Palette : assemble plusieurs écrans en défilant", longShot) { longShot = it; Prefs.longShot = it }
             CheckRow("Éditeur de capture", "Toucher l'aperçu : rogner, annoter, flouter", editor) { editor = it; Prefs.editor = it }
