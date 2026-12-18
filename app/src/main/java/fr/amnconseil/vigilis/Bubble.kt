@@ -250,6 +250,7 @@ internal fun OverlayService.showPalette() {
     val items = mutableListOf<PItem>()
     if (!rec) items += PItem(R.drawable.ic_shot, "Capture") { screenshot() }
     if (!rec && Prefs.longShot) items += PItem(R.drawable.ic_long, "Capture longue") { startLong() }
+    if (!rec && Prefs.captureDelay > 0) items += PItem(R.drawable.ic_timer, "Capture dans ${Prefs.captureDelay}s") { delayedScreenshot() }
     if (rec) items += PItem(if (paused) R.drawable.ic_screen else R.drawable.ic_pause, if (paused) "Reprendre" else "Pause") { togglePause() }
     items += PItem(if (rec) R.drawable.ic_stop else R.drawable.ic_screen, if (rec) "Arrêter l'écran" else "Enregistrer l'écran") {
         if (encoder != null) stopRec() else startRecWithCountdown()

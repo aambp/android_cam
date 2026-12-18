@@ -116,6 +116,25 @@ internal fun OverlayService.screenshot() {
     }
 }
 
+/** Capture différée : laisse le temps de pincer pour zoomer (TikTok masque alors son interface), puis capture. */
+internal fun OverlayService.delayedScreenshot() {
+    if (capturing || longShots != null || encoder != null) return
+    if (projection == null) { withProjection { delayedScreenshot() }; return }   // autorisation d'abord, capture instantanée ensuite
+    val delay = Prefs.captureDelay
+    if (delay <= 0) { screenshot(); return }
+    hidePalette(); wake()
+    var n = delay
+    bubbleBg.setColor(TEAL); icon.visibility = android.view.View.GONE; label.visibility = android.view.View.VISIBLE
+    val tick = object : Runnable {
+        override fun run() {
+            if (n <= 0) { setIdleLook(); screenshot(); return }
+            label.text = n.toString(); pulse(); Haptics.tick(this@delayedScreenshot)
+            n--; main.postDelayed(this, 1000)
+        }
+    }
+    tick.run()
+}
+
 internal fun OverlayService.restoreViews() {
     bubble.alpha = 1f; camWin?.alpha = 1f; longBar?.alpha = 1f
     capturing = false; scheduleFade()

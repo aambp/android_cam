@@ -42,6 +42,7 @@ object Prefs {
     var countdown: Boolean get() = b("countdown", true); set(v) = sb("countdown", v)
     var haptic: Boolean get() = b("haptic", true); set(v) = sb("haptic", v)
     var preview: Boolean get() = b("preview", true); set(v) = sb("preview", v)
+    var captureDelay: Int get() = i("captureDelay", 3); set(v) = si("captureDelay", v)
     var segmentMin: Int get() = i("segmentMin", 0); set(v) = si("segmentMin", v)
     var bubbleSize: Int get() = i("bubbleSize", 56); set(v) = si("bubbleSize", v)
     var bubbleFade: Boolean get() = b("bubbleFade", true); set(v) = sb("bubbleFade", v)

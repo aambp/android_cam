@@ -122,6 +122,10 @@ fun SettingsScreen(act: ComponentActivity) {
             SwitchRow("Pastille discrète", "Devient transparente après 3 s d'inactivité", bfade) { bfade = it; Prefs.bubbleFade = it }
             SwitchRow("Vibrations", "Retour haptique au toucher", haptic) { haptic = it; Prefs.haptic = it }
             SwitchRow("Aperçu après capture", "Miniature cliquable 3 s", preview) { preview = it; Prefs.preview = it }
+            var delay by remember { mutableIntStateOf(Prefs.captureDelay) }
+            ChoiceRow("Capture différée", listOf("Off", "2 s", "3 s", "5 s"), listOf(0, 2, 3, 5).indexOf(delay).coerceAtLeast(0)) {
+                delay = listOf(0, 2, 3, 5)[it]; Prefs.captureDelay = delay
+            }
         }
 
         Section("Fonctions")
