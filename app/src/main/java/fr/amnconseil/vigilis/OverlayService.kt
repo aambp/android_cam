@@ -248,10 +248,10 @@ class OverlayService : LifecycleService() {
         override fun run() {
             if (projection == null) return
             if (!capturing && encoder == null && longShots == null && discreetNow()) { releaseProjection(); return }
-            main.postDelayed(this, 700)
+            main.postDelayed(this, 300)
         }
     }
-    internal fun startSessionPoll() { main.removeCallbacks(sessionPoll); if (Prefs.stealth) main.postDelayed(sessionPoll, 400) }
+    internal fun startSessionPoll() { main.removeCallbacks(sessionPoll); if (Prefs.stealth) main.postDelayed(sessionPoll, 250) }
 
     internal val timer = object : Runnable {
         override fun run() {
